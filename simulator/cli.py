@@ -1,4 +1,4 @@
-"""Command line: python -m simulator seed|batch|crm-export|case-events|wheel-seed|wheel-events|tick. probe and revoke/grant come with A8, AT-25."""
+"""Command line: python -m simulator seed|batch|crm-export|case-events|wheel-seed|wheel-events|tick. probe comes with A8; grant, revoke and store-access-seed change g2.store_access (D3, D6, AT-25)."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from .crm_export import CRMExportError, CRMState, generate_export, upload_to_gcs
 from .db import connect
 from .seed import SeedError, seed
 from .state import snapshot
+from .store_access import run as run_store_access  # grant, revoke, store-access-seed (D3, D6, AT-25)
 
 EXPECTED = Path(__file__).resolve().parent / "expected"
 DEFAULT_PROJECT = "gks-datalake-poc2-dev"
@@ -252,10 +253,3 @@ def run_tick_command(args, env=None):
     print(json.dumps({"opened": result.opened, "updated": result.updated, "closed": result.closed,
                       "deleted": result.deleted, "moved_device": result.moved_device, "planted": result.planted}))
     return 0
-
-
-def run_store_access(conn, command, principal=None, account=None, project=None, dry_run=False):
-    """Placeholder for store access commands (grant, revoke, store-access-seed)."""
-    print(f"error: {command} command not yet implemented (task AT-25)")
-    return 1
-
