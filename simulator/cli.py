@@ -241,10 +241,19 @@ def run_tick_command(args, env=None):
     rate = args.rate if args.rate is not None else float(env.get("RATE", "1.0"))
     settings = Settings.from_env(env)
     print(f"G2: {settings.describe()}")
+    
+    # Get lake settings if G2DL_PROJECT is set
+    g2dl_project = env.get("G2DL_PROJECT") or None
+    g2dl_dataset = env.get("G2DL_DATASET") or None
+    if g2dl_project:
+        lake = LakeSettings.from_env(env)
+        print(f"Lake: {lake.describe()}")
+    
     try:
         with connect(settings) as conn:
             result = run_tick(conn, rate=rate, case_topic=env.get("CASE_TOPIC") or None,
-                              g2dl_project=env.get("G2DL_PROJECT") or None, crm_bucket=env.get("CRM_BUCKET") or None,
+                              g2dl_project=g2dl_project, g2dl_dataset=g2dl_dataset,
+                              crm_bucket=env.get("CRM_BUCKET") or None,
                               crm_prefix=env.get("CRM_PREFIX", "crm"))
     except TickError as e:
         print(f"error: {e}")
