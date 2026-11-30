@@ -1,5 +1,5 @@
 # E1: checks on every pull request to main. A failing step blocks the merge.
-# CI only plans. It never applies (that is cloudbuild/main.yaml, E2).
+# CI only plans. It never applies (that is cloudbuild/infra.yaml and the deploy-*.yaml pipelines, E2).
 #
 # Trigger: pull requests to main, created in Terraform. It supplies _PR_NUMBER.
 # Run by hand: gcloud builds submit --config cloudbuild/pr.yaml --substitutions=_PR_NUMBER=0 .

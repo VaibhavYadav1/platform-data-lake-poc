@@ -1,0 +1,62 @@
+# Apply the infrastructure on pushes to main that touch Terraform or files it reads (trigger poc-infra-apply,
+# terraform/shared/cloudbuild_main.tf). Plan: docs/poc2/cicd-monorepo-plan.md.
+#
+#   terraform apply shared -> dev -> int (int once its files exist)
+#
+# No images are built or set here: each service's deploy-*.yaml does that, and Terraform ignores job images
+# (lifecycle ignore_changes). So this pipeline needs no TF_VAR_image_tag.
+#
+# Run the trigger by hand:  gcloud builds triggers run poc-infra-apply --branch=main
+
+substitutions:
+  _TF_IMAGE: hashicorp/terraform:1.17
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 1800s
+
+steps:
+  # Sequential: shared first, because the environments depend on it. A lock timeout lets two
+  # quick pushes queue behind each other on the state lock instead of failing.
+  - id: apply-shared
+    name: ${_TF_IMAGE}
+    dir: terraform/shared
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        terraform init -input=false -backend-config=backend.hcl
+        terraform apply -input=false -auto-approve -lock-timeout=300s -var-file=terraform.tfvars
+
+  - id: apply-dev
+    name: ${_TF_IMAGE}
+    waitFor: [apply-shared]
+    dir: terraform/env
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        terraform init -input=false -backend-config=dev.backend.hcl
+        terraform apply -input=false -auto-approve -lock-timeout=300s -var-file=dev.tfvars
+
+  # int: the same commit as dev (E9); skipped until its files exist.
+  - id: apply-int
+    name: ${_TF_IMAGE}
+    waitFor: [apply-dev]
+    dir: terraform/env
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        if [ ! -f int.tfvars ] || [ ! -f int.backend.hcl ]; then
+          echo "SKIPPED apply-int: int.tfvars / int.backend.hcl not written yet (E9)"; exit 0
+        fi
+        # dev and int use different state, so start from a clean init
+        rm -rf .terraform
+        terraform init -input=false -reconfigure -backend-config=int.backend.hcl
+        terraform apply -input=false -auto-approve -lock-timeout=300s -var-file=int.tfvars

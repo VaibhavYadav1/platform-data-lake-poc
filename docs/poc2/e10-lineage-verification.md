@@ -154,7 +154,7 @@ Wait 2-3 minutes for the API to become active.
    ```
 3. Start the deploy build. The triggers may be disabled (`cloudbuild_triggers_disabled`), so run it by hand:
    ```bash
-   gcloud builds triggers run poc-main-deploy --branch=main
+   gcloud builds triggers run poc-deploy-dbt-runner --branch=main
    ```
    The docs steps print `SKIPPED` until the dbt project (`dbt/dbt_project.yml`) is merged.
 4. Watch the Cloud Build run:

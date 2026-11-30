@@ -1,0 +1,583 @@
+# CI/CD for the monorepo: per-service deploy triggers
+
+| | |
+| --- | --- |
+| **Status** | Code for steps 1–4 written locally on 2026-11-30 (on top of `9dfb222`): **not committed, nothing applied, no build run, triggers on hold.** See section 11 for what's done and what's next. |
+| **Replaces** | The single `poc-main-deploy` trigger and `cloudbuild/main.yaml` (E2). |
+| **Audience** | A developer or an AI agent implementing it step by step. Every step has a "done when". |
+| **Scope** | Sandbox project only (D-22). Pushes go straight to `main` (no PRs). |
+
+---
+
+## 0. Summary
+
+**Goal:** a push to `main` rebuilds and redeploys only the services whose code changed, and infrastructure changes are applied separately.
+
+**Design in one picture:**
+
+```
+push to main
+   │
+   ├─ simulator/**                       ──► poc-deploy-simulator  ──► test → build → push → gcloud run jobs update poc-source-simulator
+   ├─ loaders/crm/**                     ──► poc-deploy-crm-loader ──► test → build → push → gcloud run jobs update poc-crm-loader
+   ├─ dbt/**, orchestration/publish/**   ──► poc-deploy-dbt-runner ──► build → push → update poc-dbt-runner-{dev,int} → dbt docs
+   └─ terraform/**, orchestration/*.workflow.yaml ──► poc-infra-apply ──► terraform apply shared → dev → int
+```
+
+**The key rule:** Terraform owns *what a job is* (service account, env vars, secrets, volumes, schedule). The service pipelines own *which image version it runs*. Terraform is told to ignore the `image` field (`lifecycle { ignore_changes }`), so the two never overwrite each other.
+
+---
+
+## 1. Why this design (and why not the simpler versions)
+
+### 1.1 What the earlier analysis got right
+- Building an image and deploying it are separate operations.
+- One pipeline that rebuilds everything on every push is wasteful in a monorepo. Per-service triggers with an **included files** filter are the standard fix: Cloud Build starts a trigger only when the push changes a file that matches its filter.
+- Concurrent `terraform apply` runs against the same state are a real risk.
+
+### 1.2 Why "each service trigger runs `terraform apply` with `TF_VAR_image_tag`" breaks in this repo
+
+1. **One tag variable is shared by several services.** In `terraform/shared`, `var.image_tag` ([crm_exports.tf:14](../../terraform/shared/crm_exports.tf#L14)) sets the crm-loader image. In `terraform/env`, a variable with the same name ([dbt_runner.tf:7](../../terraform/env/dbt_runner.tf#L7)) sets the dbt-runner image. Suppose a simulator-only push runs `apply-shared` with `TF_VAR_image_tag=<sha>`. Terraform would also point `poc-crm-loader` at `crm-loader:<sha>`, but that image was never built because crm-loader didn't change. **The job breaks on its next run.**
+2. **One state file per directory.** Every service in `terraform/shared` (simulator, crm-loader, case events, Datastream, monitoring…) shares the state at `gs://gks-datalake-poc2-dev-tfstate/shared`. With per-service triggers all running `apply-shared`, a push touching two services starts two applies that queue on the lock. Each one also re-applies *all* of shared, including drift from changes made by hand.
+3. **A per-service tag variable alone doesn't fix (1).** For services that didn't change, Terraform still needs "the tag currently deployed". Nothing stores that value, because the tag lives only in the build's memory, in state and in the job itself (see section 2.4). You would have to read it back from the live job on every run.
+4. **`-var-file` beats `TF_VAR_`.** If anyone ever pins a tag in a `.tfvars` file, it silently wins over the pipeline's value, because `-var-file` on the command line has the highest precedence. This is exactly how the simulator got stuck (bug B2).
+
+### 1.3 Option chosen: Terraform ignores the image, pipelines deploy it
+
+| Concern | How it's handled |
+| --- | --- |
+| Only changed services rebuild | `included_files` per trigger |
+| Unchanged services keep their image | Their pipeline doesn't run, and Terraform ignores `image` |
+| State lock contention | Service pipelines never touch Terraform state. Only `poc-infra-apply` does, and it already uses `-lock-timeout=300s` |
+| Image tag pinned in tfvars | No longer possible to cause harm: Terraform ignores `image` after creation |
+| Traceability | Image tag = full commit SHA, plus an OCI `revision` label in the image |
+
+**Trade-off you accept:** Terraform state no longer tells you which image is running. Use `gcloud run jobs describe` (section 8). For a sandbox POC this is the usual, accepted pattern.
+
+**Rejected alternative (one trigger with a "what changed" script):** it needs `git diff` inside the build. GitHub-triggered Cloud Build sources come without full history, so you must clone or fetch again. More script, same result as `included_files`.
+
+---
+
+## 2. Current state (verified 2026-11-30)
+
+### 2.1 Services that ship as container images
+
+| Service | Code | Dockerfile / build context | Cloud Run job | Terraform | Image set by | Live image |
+| --- | --- | --- | --- | --- | --- | --- |
+| Source simulator | `simulator/` | `simulator/Dockerfile`, context `simulator/` | `poc-source-simulator` | [shared/simulator.tf:79](../../terraform/shared/simulator.tf#L79) | `var.simulator_image`, **pinned in tfvars** | `poc-source-simulator:b2ec315` (2026-11-25) |
+| CRM loader | `loaders/crm/` | `loaders/crm/Dockerfile`, context `loaders/crm/` | `poc-crm-loader` | [shared/crm_exports.tf:67](../../terraform/shared/crm_exports.tf#L67) | `var.image_tag` (default `latest`) | `crm-loader@sha256:6f64…` (digest, set outside Terraform) |
+| dbt runner | `dbt/` + `orchestration/publish/` | `dbt/Dockerfile`, context **repo root** | `poc-dbt-runner-dev` (`-int` later) | [env/dbt_runner.tf:13](../../terraform/env/dbt_runner.tf#L13) | `var.image_tag` (default `latest`) | `dbt-runner@sha256:6c9e…` (digest, set outside Terraform) |
+
+Other live jobs: `hello-job` isn't in Terraform. It's probably left over from a test (see C4).
+
+Schedulers that run these images: `poc-simulator-tick` (**ENABLED**, every 5 min), `poc-micro-batch-dev` (ENABLED, every 15 min), `poc-crm-loader-hourly` (PAUSED).
+
+### 2.2 Cloud Build triggers
+
+| Trigger | Fires on | Config | Runs as | State |
+| --- | --- | --- | --- | --- |
+| `poc-pr-checks` | PR to `main` | `cloudbuild/pr.yaml` | `sa-cloudbuild` (plan only) | **disabled** |
+| `poc-main-deploy` | push to `main` | `cloudbuild/main.yaml` | `sa-cloudbuild-deploy` | **disabled** |
+
+Both triggers are disabled by `cloudbuild_triggers_disabled = true` in [terraform.tfvars:12](../../terraform/shared/terraform.tfvars#L12), set in commit `1272dbd` ("Dissable cloud build trigger", 2026-11-26) after the deploy runs kept failing.
+
+### 2.3 Recent `poc-main-deploy` runs: all failed at `apply-shared`
+
+Builds `2e0d2dd5`, `92f17a70`, `cdd2072e` and others (2026-11-26). The image steps succeeded; Terraform failed with:
+
+```
+Error: error retrieving available secret manager secret version access: googleapi: Error 403:
+       Permission 'secretmanager.versions.access' denied ...
+Error: ... pubsub topic "poc-case-events-dlq" with IAM Member ... Error 403: User not authorized
+Error: ... pubsub subscription "poc-case-events-to-bq" with IAM Member ... Error 403: User not authorized
+```
+
+This is bug B1 below. **Even if you re-enable the old trigger, it can't deploy anything.**
+
+### 2.4 Where an image tag lives (so nobody looks for it in Git)
+
+```
+GitHub push → Cloud Build build metadata (substitutions.COMMIT_SHA)
+           → $COMMIT_SHA is swapped into the YAML before each step runs
+           → the step's container gets it as an env var (memory only, gone when the step ends)
+After deploy it is recorded in:  Artifact Registry tag  |  the Cloud Run job spec  |  (old design only) Terraform state
+```
+
+---
+
+## 3. Bugs and issues found
+
+Severity: **High** = blocks CI/CD or deploys wrong code. **Med** = causes wrong or confusing results. **Low** = cleanup.
+
+| ID | Sev | Issue | Evidence | Fixed in step |
+| --- | --- | --- | --- | --- |
+| B1 | High | `sa-cloudbuild-deploy` lacks permissions. `roles/editor` can't read secret *values* or read/set resource IAM policies, and Terraform does both. | Build logs above. Data source [datastream_pg/main.tf:9](../../terraform/modules/datastream_pg/main.tf#L9) reads secret `poc-ops-db-datastream`; Pub/Sub topic and subscription IAM members in `pubsub_bq` | Step 1 |
+| B2 | High | The simulator image is pinned in tfvars (`simulator_image = ...:b2ec315`), so no pipeline can ever change it. Live job is 5 simulator commits behind (`bff3705` A7 case events, `edf7171` A9 wheel writer, `5bab1d8` POC D store access, …). | [terraform.tfvars:6](../../terraform/shared/terraform.tfvars#L6), [simulator.tf:93](../../terraform/shared/simulator.tf#L93) | Steps 2, 6 |
+| B3 | High | One shared `image_tag` variable drives several services (see 1.2). Any per-service apply would point other jobs at tags that don't exist. | [crm_exports.tf:14](../../terraform/shared/crm_exports.tf#L14), [dbt_runner.tf:7](../../terraform/env/dbt_runner.tf#L7) | Step 2 |
+| B4 | High | Both triggers are disabled, so nothing builds on push. | tfvars line 12; `gcloud builds triggers list` | Step 5 |
+| B5 | Med | Drift: crm-loader and dbt-runner jobs run images pinned by **digest**, set by hand, while Terraform config says `:latest`. The next apply would silently switch them to whatever `:latest` is. | `gcloud run jobs list` | Step 2 (`ignore_changes`) |
+| B6 | Med | `poc-simulator-tick` is ENABLED and runs old code `b2ec315` every 5 minutes. Data generated now has no A9 wheel or wheel_event writes. Don't judge the simulator's output until the new image is live. | `gcloud scheduler jobs list` | Step 6 |
+| B7 | Med | `pr.yaml` only runs on pull requests, and this repo pushes straight to `main`, so **no checks run at all**. `pr.yaml`'s pytest also skips `simulator/`. | [cloudbuild_triggers.tf:28](../../terraform/shared/cloudbuild_triggers.tf#L28), [pr.yaml](../../cloudbuild/pr.yaml) | Step 3 (tests in each service pipeline). Optional C1 |
+| B8 | Med | CRLF line endings. `core.autocrlf=true` and no `.gitattributes`. Heredocs in `.tf` files (for example monitoring `documentation.content`) get `\r\n` on Windows and `\n` in Cloud Build, so every apply from the other side shows a false diff. Workflow YAMLs already work around this with `replace(file(...), "\r\n", "\n")`. | Diff noise in build `2e0d2dd5` (`-`/`+` lines identical) | Step 2.5 |
+| B9 | Low | `main.yaml` builds the simulator without `--build-arg GIT_SHA` and without a `:latest` tag. `simulator/Dockerfile` has no `revision` label. | [main.yaml:61-67](../../cloudbuild/main.yaml#L61-L67) | Step 3 |
+| B10 | Low | `main.yaml` comment "TF_VAR_image_tag ignored until a module declares it" is stale. Comment on tfvars line 11 says "triggers enabled" but the value disables them. | | Steps 2, 4 |
+| B11 | Low | `terraform/modules/run_jobs/` isn't used by any root module. It duplicates `dbt_runner.tf` and the crm-loader job, so it's easy to edit the wrong file. | `grep 'source = "../modules/run_jobs"'` finds nothing | C3 (optional) |
+| B12 | Low | The Datastream data source puts the DB password in plaintext in Terraform state (`data "google_secret_manager_secret_version"`). Not a CI/CD bug, but the state bucket must stay tightly restricted. | [datastream_pg/main.tf:9](../../terraform/modules/datastream_pg/main.tf#L9) | Note only |
+
+Found while implementing (2026-11-30):
+
+| ID | Sev | Issue | Evidence | Fix |
+| --- | --- | --- | --- | --- |
+| B13 | High | **The simulator image would crash on start at `main` HEAD.** `simulator/cli.py` imported `seed` and `state` at the top of the module (commit `69d5e07`, 2026-11-26), and both pull in `data_lake_schema`, which the image doesn't install. Every tick would fail with `ModuleNotFoundError`. The live image `b2ec315` predates this, which is why nobody noticed. | `test_tick_does_not_need_data_lake_schema` fails. Reproduced in `python:3.12-slim` | Both top-level imports removed. The lazy imports inside the commands that use them were already there |
+| B14 | High | `google-cloud-bigquery` was missing from `simulator/requirements-runtime.txt` ("add with A9" was never done). Once the job gets `G2DL_PROJECT`, the tick raises "wheel_writer dependencies are missing". | [requirements-runtime.txt](../../simulator/requirements-runtime.txt) | Added `google-cloud-bigquery>=3.25,<4` |
+| B15 | High | A9's Terraform was never applied. The `sim_g2_datalake` dataset was created by hand (not in state, so the plan would fail with 409), and the live job has no `G2DL_PROJECT`/`G2DL_DATASET` env vars and no write grant on the dataset. Even with new code, no wheel events would be written. | Plan: dataset "will be created", job env "+ G2DL_*" | `import` block in [simulator.tf](../../terraform/shared/simulator.tf). The apply adds the env vars and grant |
+| B16 | Med | The simulator tests can't install `requirements-dev.txt` in Cloud Build: it pulls `data-lake-schema` from the Phase 1 project's private registry. | [simulator/requirements.txt](../../simulator/requirements.txt) | The pipeline installs `requirements-runtime.txt` + pytest (what the image ships) and skips `test_baseline.py`/`test_scripted.py` (seed only) |
+| B17 | Med | `test_plant_issues_adds_unknown_type` always fails: `plant_issues` adds `ACC99999` with probability 0.3 and the test's seed 42 misses. A test or code bug (B2 owner), not a deploy problem. | `simulator/crm_export.py:214` | Deselected in `deploy-simulator.yaml` with a comment. **Owner to fix, then remove the deselect** |
+| B18 | Low | `test_manifest_has_correct_metadata` fails on Windows only (size 871 vs 864, CRLF). Passes on Linux. | Local run vs `python:3.12-slim` | None needed for CI |
+| B19 | Low | `cpu = "1"` in config vs `"1000m"` from the API, and the container `name` set by gcloud, show as an in-place diff on every job. Cosmetic: the apply is a no-op. | Plans of shared and dev | Optional: write `"1000m"`/`"2000m"` in the job resources |
+
+---
+
+## 4. Rules for whoever implements this (human or agent)
+
+1. Work only in `datalake-POC-phase2/platform-data-lake-poc`. The Phase 1 repos are read-only.
+2. Commit straight to `main`. If a push is rejected, stop and ask.
+3. **Never run `terraform apply` without showing the plan to the human first.** Stop if the plan *destroys* or *replaces* anything you didn't expect, especially `google_cloud_run_v2_job`, `google_sql_database_instance`, `google_datastream_*`, `google_bigquery_dataset`.
+4. Only the human enables the triggers (step 5).
+5. Order matters: step 1 → 2 → 3 → 4 are applied **by hand** in one sitting, *before* any trigger is enabled.
+6. Record what was done in the POC A guide (section 17.0 log, 5.1 status, section 21) for the simulator parts.
+
+---
+
+## 5. Implementation steps
+
+### Step 1: Fix the deploy service account's permissions (B1)
+
+**Why:** CD runs `terraform apply` as `sa-cloudbuild-deploy`. `roles/editor` creates and changes most resources, but by design it can't *read secret values* or *get/set IAM policies on individual resources*. This repo has many resource-level IAM bindings (Pub/Sub, buckets, secrets, Cloud Run job invokers, BigQuery datasets, policy tags). The account can't grant itself these roles, so a human applies this step.
+
+**1a. Find every missing permission before changing anything.** Run a plan *as* the deploy account. Impersonation means your user borrows the account's identity, so you hit exactly the 403s CD would hit.
+
+```powershell
+# one-time: allow yourself to impersonate it
+gcloud iam service-accounts add-iam-policy-binding sa-cloudbuild-deploy@gks-datalake-poc2-dev.iam.gserviceaccount.com `
+  --member="user:<you>" --role="roles/iam.serviceAccountTokenCreator" --project gks-datalake-poc2-dev
+
+cd terraform/shared
+$env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT = "sa-cloudbuild-deploy@gks-datalake-poc2-dev.iam.gserviceaccount.com"
+terraform init -backend-config=backend.hcl
+terraform plan -var-file=terraform.tfvars -lock=false 2>&1 | Select-String "Error|403"
+cd ../env; terraform init -reconfigure -backend-config=dev.backend.hcl
+terraform plan -var-file=dev.tfvars -lock=false 2>&1 | Select-String "Error|403"
+Remove-Item Env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+```
+
+Each 403 names a permission. Map it to the narrowest predefined role.
+
+**1b. Add the roles** in [cloudbuild_main.tf:28](../../terraform/shared/cloudbuild_main.tf#L28) (`google_project_iam_member.cloudbuild_deploy`). Already known to be missing:
+
+```hcl
+    "roles/secretmanager.secretAccessor", # datastream_pg reads the poc-ops-db-datastream secret value
+    "roles/pubsub.admin",                 # IAM members on the case-events topic, DLQ and subscription
+```
+
+Likely needed too (confirm with 1a; each covers getIamPolicy/setIamPolicy that editor lacks):
+
+```hcl
+    "roles/run.admin",                    # job IAM members (orchestrator invokes the simulator), and gcloud run jobs update in step 3
+    "roles/storage.admin",                # bucket IAM members (CRM exports, dbt docs, tfstate)
+    "roles/secretmanager.admin",          # secret IAM members (simulator password, etc.)
+    "roles/datacatalog.categoryAdmin",    # policy tag IAM (POC D)
+    "roles/bigquery.admin",               # dataset IAM, row access policies (POC D)
+```
+
+Simpler alternative for a throwaway sandbox: give the account `roles/owner` instead of the list. It's quicker but means anything merged to `main` can do anything in the project. Prefer the list.
+
+**1c. Apply by hand** (as yourself) together with step 2, as one plan you review.
+
+**Done when:** the impersonated plans in 1a run with **no 403 errors** in both `shared` and `env` (dev).
+
+---
+
+### Step 2: Let Terraform own the job, not the image (B2, B3, B5, B10)
+
+**Why:** after this, `terraform apply` never changes which image a job runs, so no pipeline or tfvars value can roll a service back or forward by accident. The `image` value still matters once, when the job is first **created** (for example a new `int` environment), so it points at `:latest`, which every service pipeline pushes.
+
+**2a. Simulator**, [shared/simulator.tf](../../terraform/shared/simulator.tf):
+
+- Delete `variable "simulator_image"` (lines 21–24).
+- Line 93: `image = var.simulator_image` →
+  ```hcl
+  # Only used when the job is created. After that the deploy-simulator pipeline sets the image (ignore_changes below).
+  image = "${var.region}-docker.pkg.dev/${var.project_id}/poc/poc-source-simulator:${var.image_tag}"
+  ```
+  (`var.image_tag` is declared in `crm_exports.tf` with default `"latest"`.)
+- Add to the job resource, next to `depends_on`:
+  ```hcl
+  lifecycle {
+    # The image is deployed by cloudbuild/deploy-simulator.yaml (gcloud run jobs update), not by Terraform.
+    # client/client_version are written by gcloud on update; ignoring them avoids a diff after every deploy.
+    ignore_changes = [
+      template[0].template[0].containers[0].image,
+      client,
+      client_version,
+    ]
+  }
+  ```
+- Update the header comment ("built by hand from simulator/ until CD, E2") to point at `cloudbuild/deploy-simulator.yaml`.
+
+**2b. CRM loader**, [shared/crm_exports.tf:67](../../terraform/shared/crm_exports.tf#L67) `google_cloud_run_v2_job.crm_loader`: add the same three entries to its existing `lifecycle` block (keep the `precondition`).
+
+**2c. dbt runner**, [env/dbt_runner.tf:13](../../terraform/env/dbt_runner.tf#L13): the same, in its existing `lifecycle` block.
+
+**2d. Variables:** update both `image_tag` descriptions to say: *"Tag used only when the job is first created. After that the service's deploy pipeline sets the image; Terraform ignores it. Don't set this in tfvars."* Remove the stale `TF_VAR_image_tag` comment from `main.yaml` (main.yaml itself is retired in step 4).
+
+**2e. tfvars:** delete the `simulator_image = ...` line (and its comment) from [terraform.tfvars](../../terraform/shared/terraform.tfvars). Fix the comment on the `cloudbuild_triggers_disabled` line so it says what the value does.
+
+**2.5. Line endings (B8).** Add `.gitattributes` at the repo root:
+
+```gitattributes
+# Terraform heredocs and shell/YAML read by Linux containers must have LF endings
+*.tf    text eol=lf
+*.tfvars text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.sh    text eol=lf
+*.avsc  text eol=lf
+```
+
+then `git add --renormalize .`, commit, and check out again (`git rm --cached -r . ; git reset --hard`, only with a clean working tree). Run the next shared apply **from this LF checkout**, so the state matches what Cloud Build will see.
+
+**2f. Plan and apply by hand** (together with step 1b and step 4's trigger resources):
+
+```powershell
+cd terraform/shared; terraform plan -var-file=terraform.tfvars -out=plan.out
+```
+
+Expected: **in-place updates** for IAM members, triggers, monitoring docs (one last time, because of line endings), and possibly the jobs' unrelated fields. **No `image` change and no job replacement.** Then `terraform apply plan.out`. Do the same in `terraform/env` with `dev.tfvars`.
+
+**Done when:** after applying, a second `terraform plan` in shared and in env (dev) says **"No changes"**, and the live job images are unchanged (`gcloud run jobs list`).
+
+---
+
+### Step 3: One Cloud Build pipeline per service (B7, B9)
+
+Create three files. In Cloud Build YAML, `$COMMIT_SHA` and `$PROJECT_ID` are filled in by Cloud Build. `${_NAME}` are our own substitutions. `$$x` is a plain shell variable (escaped).
+
+**3a. Add the image label to [simulator/Dockerfile](../../simulator/Dockerfile)**, matching the other two images, right after `FROM`:
+
+```dockerfile
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA \
+      org.opencontainers.image.title="poc-source-simulator"
+```
+
+**3b. `cloudbuild/deploy-simulator.yaml`**
+
+```yaml
+# Deploy the source simulator on pushes to main that touch simulator/ (trigger poc-deploy-simulator).
+# test -> build and push (:<sha> and :latest) -> point the Cloud Run job at :<sha> -> one smoke run.
+# Run by hand: gcloud builds triggers run poc-deploy-simulator --branch=main
+substitutions:
+  _REGION: us-central1
+  _REPO: poc
+  _IMAGE: poc-source-simulator
+  _JOB: poc-source-simulator
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1200s
+
+steps:
+  # Database tests skip themselves without SIM_TEST_PG (simulator/tests/conftest.py); the rest must pass.
+  - id: test
+    name: python:3.12-slim
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        pip install --quiet --no-cache-dir -r simulator/requirements-dev.txt
+        python -m pytest simulator/tests -q
+
+  - id: build-push
+    name: gcr.io/cloud-builders/docker
+    waitFor: [test]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        img=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}
+        docker build -f simulator/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA -t "$$img:$COMMIT_SHA" -t "$$img:latest" simulator
+        docker push "$$img" --all-tags
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: [build-push]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        gcloud run jobs update ${_JOB} --region=${_REGION} --project=$PROJECT_ID \
+          --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$COMMIT_SHA
+        echo "deployed ${_JOB} -> $COMMIT_SHA"
+
+  # One tick now, so a broken image fails this build instead of the next scheduled tick.
+  - id: smoke
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: [deploy]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        gcloud run jobs execute ${_JOB} --region=${_REGION} --project=$PROJECT_ID --wait
+```
+
+Optional upgrade: run the database tests too, by adding a `postgres:16` step started with `docker run -d --network=cloudbuild` and setting `SIM_TEST_PG` in the test step. Leave this for later.
+
+**3c. `cloudbuild/deploy-crm-loader.yaml`**: same shape, with these differences:
+- test: `pip install -r loaders/crm/requirements.txt pytest` and then `python -m pytest loaders/crm -q`. Treat exit code 5 (no tests collected) as a pass, like `pr.yaml` does.
+- build: `docker build -f loaders/crm/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA -t "$$img:$COMMIT_SHA" -t "$$img:latest" loaders/crm`, with `_IMAGE: crm-loader`.
+- deploy: `gcloud run jobs update poc-crm-loader ...`.
+- **No smoke run.** The loader needs `--bucket/--prefix/--project` arguments and writes `raw_crm`. The hourly scheduler or workflow runs it.
+
+**3d. `cloudbuild/deploy-dbt-runner.yaml`**:
+- build: context is the **repo root**: `docker build -f dbt/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA -t "$$img:$COMMIT_SHA" -t "$$img:latest" .`, with `_IMAGE: dbt-runner`.
+- deploy: one image for every environment (the job sets `DBT_TARGET`). Skip environments that don't exist yet:
+  ```bash
+  for env in dev int; do
+    job=poc-dbt-runner-$$env
+    if gcloud run jobs describe "$$job" --region=${_REGION} --project=$PROJECT_ID >/dev/null 2>&1; then
+      gcloud run jobs update "$$job" --region=${_REGION} --project=$PROJECT_ID --image="$$img:$COMMIT_SHA"
+    else
+      echo "SKIPPED $$job: not created yet"
+    fi
+  done
+  ```
+- After deploy, move the four dbt docs steps (`docs-dev`, `publish-docs-dev`, `docs-int`, `publish-docs-int`) over **unchanged** from `main.yaml`, with `waitFor: [deploy]`.
+- No smoke run: `poc-micro-batch-dev` runs the job every 15 minutes.
+
+**Done when:** each file runs successfully by hand **before** any trigger exists:
+```powershell
+gcloud builds submit --project gks-datalake-poc2-dev --config cloudbuild/deploy-simulator.yaml `
+  --substitutions=COMMIT_SHA=$(git rev-parse HEAD) .
+```
+(`gcloud builds submit` doesn't fill in `COMMIT_SHA`, so pass it.) Running the simulator file this way **also fixes today's stale deploy (B2/B6)**.
+
+---
+
+### Step 4: The infra pipeline and the triggers (replaces `poc-main-deploy`)
+
+**4a. `cloudbuild/infra.yaml`**: copy the `apply-shared`, `apply-dev` and `apply-int` steps from `main.yaml` with two changes:
+- remove `env: ["TF_VAR_image_tag=$COMMIT_SHA"]` (Terraform no longer sets images),
+- `apply-shared` gets `waitFor: ["-"]` (there are no image steps to wait for).
+
+Then **delete `cloudbuild/main.yaml`**. Every step it had now lives in one of the four new files. Update [cloudbuild/README.md](../../cloudbuild/README.md) with the new file table.
+
+**4b. Triggers in Terraform.** In [cloudbuild_main.tf](../../terraform/shared/cloudbuild_main.tf), replace `google_cloudbuild_trigger.main_deploy` with one `for_each` resource:
+
+```hcl
+locals {
+  # One trigger per deployable unit. A push starts every trigger whose included_files it touches.
+  # Each pipeline's own YAML is in its filter, so editing a pipeline redeploys with it.
+  deploy_triggers = {
+    "poc-deploy-simulator" = {
+      config      = "cloudbuild/deploy-simulator.yaml"
+      description = "Test, build and deploy poc-source-simulator on pushes touching simulator/"
+      files       = ["simulator/**", "sql/g2/**", "cloudbuild/deploy-simulator.yaml"] # sql/g2: schema used by the simulator tests
+    }
+    "poc-deploy-crm-loader" = {
+      config      = "cloudbuild/deploy-crm-loader.yaml"
+      description = "Test, build and deploy poc-crm-loader on pushes touching loaders/crm/"
+      files       = ["loaders/crm/**", "cloudbuild/deploy-crm-loader.yaml"]
+    }
+    "poc-deploy-dbt-runner" = {
+      config      = "cloudbuild/deploy-dbt-runner.yaml"
+      description = "Build and deploy poc-dbt-runner-{env}, publish dbt docs, on pushes touching dbt/ or orchestration/publish/"
+      files       = ["dbt/**", "orchestration/publish/**", "cloudbuild/deploy-dbt-runner.yaml"] # the image copies orchestration/publish
+    }
+    "poc-infra-apply" = {
+      config      = "cloudbuild/infra.yaml"
+      description = "terraform apply shared -> dev -> int on pushes touching Terraform or files Terraform reads"
+      files       = ["terraform/**", "orchestration/*.workflow.yaml", "cloudbuild/infra.yaml"] # workflow YAMLs are read with file()
+    }
+  }
+}
+
+resource "google_cloudbuild_trigger" "deploy" {
+  for_each = local.deploy_triggers
+
+  disabled        = var.cloudbuild_main_trigger_disabled
+  project         = var.project_id
+  name            = each.key
+  description     = each.value.description
+  filename        = each.value.config
+  included_files  = each.value.files
+  service_account = google_service_account.cloudbuild_deploy.id
+  depends_on      = [google_project_iam_member.cloudbuild_deploy]
+
+  github {
+    owner = var.github_owner
+    name  = var.github_repo
+    push {
+      branch = "^main$"
+    }
+  }
+}
+```
+
+The plan will show `poc-main-deploy` **destroyed** and four triggers **created**. That destroy is expected.
+
+Check the filters against the repo whenever a new file is read by `file()` or copied by a Dockerfile. Today Terraform reads `terraform/shared/schemas/case_event.avsc` (already under `terraform/**`) and `orchestration/*.workflow.yaml`.
+
+**Done when:** `gcloud builds triggers list --project gks-datalake-poc2-dev` shows the four new triggers (disabled) and no `poc-main-deploy`.
+
+---
+
+### Step 5: Enable and prove each trigger (B4). Human only.
+
+1. In tfvars set `cloudbuild_main_trigger_disabled = false`, then plan and apply shared (only the trigger resources should change).
+2. Prove each filter with a harmless commit, **one at a time**, waiting for each build:
+
+| Commit touches | Expect to start | Expect NOT to start |
+| --- | --- | --- |
+| a comment in `simulator/cli.py` | `poc-deploy-simulator` | the other three |
+| a comment in `loaders/crm/crm_loader.py` | `poc-deploy-crm-loader` | the other three |
+| a comment in `dbt/dbt_project.yml` | `poc-deploy-dbt-runner` | the other three |
+| a comment in a `terraform/shared/*.tf` | `poc-infra-apply` (plan shows "No changes" apart from that comment) | the service triggers |
+| only `docs/**` | **nothing** | all four |
+
+```powershell
+gcloud builds list --project gks-datalake-poc2-dev --limit 5 `
+  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"
+```
+
+**Done when:** every row behaves as expected, and every build is `SUCCESS`.
+
+---
+
+### Step 6: Verify the simulator is live and generating data (today's priority 2)
+
+```powershell
+$P="gks-datalake-poc2-dev"
+# 1. Job points at the newest simulator commit
+gcloud run jobs describe poc-source-simulator --region us-central1 --project $P `
+  --format="value(spec.template.spec.template.spec.containers[0].image)"
+git log -1 --format=%H -- simulator/          # must equal the tag above
+# 2. Latest executions succeeded
+gcloud run jobs executions list --job poc-source-simulator --region us-central1 --project $P --limit 3
+# 3. Errors in the last 30 minutes
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="poc-source-simulator" AND severity>=ERROR' `
+  --project $P --freshness=30m --limit 20
+# 4. A9 output is arriving
+bq query --project_id=$P --use_legacy_sql=false `
+  "SELECT COUNT(*) n, MAX(_PARTITIONTIME) FROM sim_g2_datalake.wheel_event"
+```
+
+Also check the other outputs that [simulator.tf:5](../../terraform/shared/simulator.tf#L5) lists: G2 changes in `poc-ops-db`, case events on the topic (if `simulator_case_topic` is set), and the CRM export in the bucket. Adjust the BigQuery query to the table's real time column if `_PARTITIONTIME` doesn't exist.
+
+**Done when:** image tag = latest simulator commit, at least two scheduled ticks succeed in a row, there are no ERROR logs, and new rows appear in `sim_g2_datalake`.
+
+---
+
+## 6. Things to watch after go-live
+
+- **Code and infra in one push.** If a commit adds an env var in Terraform *and* code that needs it, the service and infra triggers run **in parallel**, so the new code may run before the env var exists. Either make the code tolerate the missing var (default value), or push the Terraform change first and the code second.
+- **Two quick pushes to one service.** Two builds of the same trigger can finish out of order, and the older image would win. Rare in a sandbox. If it happens, run the trigger again on `main` (section 7).
+- **Creating a new environment (int, E9).** The new job is created with `:latest`. Make sure each service pipeline has run at least once, so `:latest` exists for the simulator (today it doesn't).
+- **Something changed by hand.** `gcloud run jobs update --image` by hand is now the *normal* way images change, and Terraform won't undo it. Any other field changed by hand (env vars, SA) **will** be reverted by the next infra apply.
+
+---
+
+## 7. Rollback
+
+Every image is kept in Artifact Registry under its commit SHA, so a rollback is a single command and needs no build:
+
+```powershell
+gcloud artifacts docker images list us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator --include-tags --limit 10
+gcloud run jobs update poc-source-simulator --region us-central1 --project gks-datalake-poc2-dev `
+  --image us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator:<previous-sha>
+```
+
+To redeploy the current `main` without a code change: `gcloud builds triggers run poc-deploy-simulator --branch=main --project gks-datalake-poc2-dev`.
+
+Emergency stop for all CD: set `cloudbuild_main_trigger_disabled = true` and apply shared, or disable the triggers directly in the console.
+
+---
+
+## 8. Reference: answering "what is deployed?"
+
+```powershell
+gcloud run jobs list --project gks-datalake-poc2-dev --region us-central1 `
+  --format="table(metadata.name,spec.template.spec.template.spec.containers[0].image)"
+```
+
+The tag is the full commit SHA: `git show <sha>` shows the code. Images built before this change may show a `@sha256:` digest instead. Find their tag with `gcloud artifacts docker images list ... --include-tags`.
+
+---
+
+## 9. Optional follow-ups (not needed for CD to work)
+
+| ID | What | Why |
+| --- | --- | --- |
+| C1 | Add a push trigger `poc-main-checks` that runs `pr.yaml` on every push (with `_PR_NUMBER=main`), or delete `poc-pr-checks` | Today no repo-wide checks run, because there are no PRs (B7) |
+| C2 | Postgres sidecar in `deploy-simulator.yaml` so the DB tests run | They're skipped in CI today |
+| C3 | Delete the unused `terraform/modules/run_jobs/` | Duplicate definitions (B11) |
+| C4 | Delete `hello-job` after confirming nobody uses it | Stray job, not in Terraform |
+| C5 | Move from first-generation GitHub triggers (`github {}`) to a 2nd-gen repository connection | Google's recommended path. Not urgent |
+
+---
+
+## 10. Checklist
+
+- [ ] Step 1: impersonated plans show no 403 in shared and env (dev)
+- [ ] Step 2: `ignore_changes` on 3 jobs, `simulator_image` removed, `.gitattributes` added. Second plan says "No changes"
+- [ ] Step 3: 3 service pipelines run successfully by hand. **Simulator now on the latest commit**
+- [ ] Step 4: `infra.yaml` added, `main.yaml` deleted, 4 triggers created (disabled), README updated
+- [ ] Step 5: triggers enabled, the 5 filter tests behave as expected
+- [ ] Step 6: simulator verified generating data
+- [ ] POC A guide updated (17.0 log, 5.1 status, section 21)
+
+---
+
+## 11. Implementation status (2026-11-30)
+
+Everything below is in the working tree only: **not committed, not pushed, nothing applied, no build run**. Triggers stay
+on hold (`cloudbuild_main_trigger_disabled = true` for the deploy triggers, `cloudbuild_triggers_disabled = true` for PR checks).
+
+| Step | State | Notes |
+| --- | --- | --- |
+| 1 Deploy SA roles | Code done | Added `secretmanager.admin`, `pubsub.admin`, `run.admin`, `storage.admin`, `bigquery.admin`, `datacatalog.categoryAdmin` (one per IAM-member type in the code). 1a (plan as the SA) **not run**: granting yourself Token Creator on the SA needs you to run it |
+| 2 Terraform ignores images | Code done | `ignore_changes` on 3 jobs, `simulator_image` removed, `.gitattributes` (Terraform and Cloud Build files only, so teammates' CRLF dbt/simulator files are untouched), `import` block for `sim_g2_datalake` |
+| 3 Service pipelines | Code done | `deploy-simulator.yaml`, `deploy-crm-loader.yaml`, `deploy-dbt-runner.yaml`. Test steps pass in `python:3.12-slim` (simulator 40 passed / 6 skipped / 1 deselected, loader 25 passed). Simulator image builds locally and starts. Simulator fixes B13, B14 |
+| 4 Infra pipeline and triggers | Code done | `infra.yaml`, `main.yaml` deleted, 4 triggers via `for_each`, README and references updated |
+| 5 Enable triggers | Not started | On hold by decision |
+| 6 Verify simulator | Not started | Needs the deploy |
+
+**Read-only plans (as the human user, `-lock=false`):**
+
+- `shared`: **1 import, 12 add, 8 change, 1 destroy.** Destroy = `poc-main-deploy` (expected). Import = `sim_g2_datalake`.
+  Add = 4 triggers, 6 deploy SA roles, the simulator's dataset grant, and `audit_sink` `iamcredentials` audit config (POC D,
+  pending from someone else). Change = 2 jobs (simulator gets `G2DL_*` env vars; cosmetic cpu/name on both), dataset
+  labels and description, 4 alert policies and the case-event Pub/Sub schema (**CRLF → LF only**, verified; the schema
+  update creates a new schema revision with the same content).
+- `env` (dev): **10 add, 1 change, 0 destroy.** Add = 10 `module.security` BigQuery dataset IAM members (POC D, pending
+  from someone else). Change = `poc-dbt-runner-dev` labels, `deletion_protection` true → false, cosmetic cpu/name. No image change.
+
+**Next, in this order (each one needs your go-ahead):**
+
+1. Commit (and push, once allowed). The triggers are disabled, so a push starts nothing.
+2. Apply `shared`, then `env` (dev), from this LF checkout, after reviewing the plans above again.
+   Order matters: this also gives the simulator job its `G2DL_*` env vars and dataset grant.
+3. Run `deploy-simulator.yaml` once by hand (`gcloud builds submit ... --service-account=...sa-cloudbuild-deploy...`,
+   see the file header). It runs tests, builds, pushes, updates the job and runs one smoke tick.
+4. Optionally run `deploy-crm-loader.yaml` and `deploy-dbt-runner.yaml` by hand, to move those jobs from hand-set digests to SHA tags.
+5. Step 6 checks. Then update the POC A guide (17.0 log, 5.1 status, section 21).
+
+**Update 2026-11-30, after `18f5373` (Vaibhav, 16:21):** that commit added `cloudbuild_main_trigger_disabled` and turned
+`poc-main-deploy` **on**, and it was applied: the trigger is live. Its first run (on `18f5373`) built all three images
+and then failed at `apply-shared` on bug B1 (Pub/Sub IAM 403), so until this branch is applied **every push to main
+starts a build that fails**. On this branch the same switch now drives the four new push triggers, and it's set to
+`true` (on hold) until step 5. Agree with Vaibhav before merging: merging and applying replaces his enabled trigger with
+four disabled ones.
