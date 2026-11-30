@@ -256,6 +256,19 @@ def test_tenant_tables_without_policy_sql_fail_closed():
         go(FakeRunner(), tables=(DIM,), policies=[])
 
 
+def test_missing_mapping_stops_before_anything_changes():
+    no_mapping = {k: v for k, v in COLS.items() if k != "map_tenant_access"}
+    r = FakeRunner(wh_cols=no_mapping)
+    with pytest.raises(p.PublishError, match="map_tenant_access does not exist"):
+        go(r, tables=(DIM,))
+    assert not any(s.startswith(("CREATE", "ALTER", "BEGIN", "DELETE", "INSERT")) for s in r.sqls)
+
+
+def test_mapping_published_in_the_same_run_is_enough():
+    no_mapping = {k: v for k, v in COLS.items() if k != "map_tenant_access"}
+    go(FakeRunner(wh_cols=no_mapping), tables=(SEC, DIM))  # created before the policies in step 3
+
+
 def test_wh_table_with_tenant_id_must_be_tenant_scoped():
     unflagged = p.Table("dim_store", "dim", "wh", None, False)  # dim_store has tenant_id
     r = FakeRunner()

@@ -440,6 +440,17 @@ def publish(
         plans.append(plan)
         log("PLANNED", table=t.name, partitions=len(plan.dates) if t.is_fact else None)
 
+    # The tenant policy reads sec_<env>.map_tenant_access. Without it, CREATE ROW ACCESS POLICY fails half-way
+    # through the set-up with an unclear error, so stop here, before anything changes (D3/D4).
+    if policies and any(p.table.tenant_scoped for p in plans):
+        mapping_planned = any(p.table.name == "map_tenant_access" and p.table.dataset == "sec" for p in plans)
+        if not mapping_planned and not get_columns(runner, cfg, "sec", "map_tenant_access"):
+            raise PublishError(
+                f"{cfg.ds('sec')}.map_tenant_access does not exist and is not in tables.yaml, so the tenant row "
+                "policy cannot be created. Seed store_access, enable map_tenant_access (D3) and publish it first. "
+                "Nothing was published."
+            )
+
     # Step 3: set-up, outside the transaction
     if dry_run:
         script, params = build_transaction_sql(cfg, plans)
