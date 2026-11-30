@@ -7,10 +7,14 @@ simulator_crm_bucket = "gks-datalake-poc2-dev-crm-exports"
 
 # Cloud Build triggers. true = off. Image tags are never set here: the deploy pipelines set them and Terraform
 # ignores them (docs/poc2/cicd-monorepo-plan.md).
-cloudbuild_triggers_disabled = true # poc-pr-checks stays off (pushes go straight to main)
+cloudbuild_triggers_disabled = true # poc-pr-checks (pytest, dbt CI) stays off for now
+
+# poc-pr-terraform-plan: plan as a PR comment. Off until the GitHub token is in secret github-pr-comment-token
+# (docs/poc2/cicd-monorepo-plan.md, section 14, rollout step 3).
+cloudbuild_pr_plan_disabled = true
 
 # Push-to-main deploys: poc-deploy-simulator, -crm-loader, -dbt-runner and poc-infra-apply (they replace
-# poc-main-deploy). ON HOLD until step 5 of the plan: flip to false after the first apply and hand-run deploys pass.
+# poc-main-deploy). ON HOLD until the first apply and hand-run deploys pass (section 13, step 9).
 cloudbuild_main_trigger_disabled = true
 
 # D2: these three were created by hand before the service_accounts module existed. Terraform must not try to

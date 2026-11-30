@@ -3,6 +3,8 @@
 *.tfstate
 *.tfstate.*
 *.tfplan
+# saved plans can hold secret values in plain text
+plan.out
 crash.log
 override.tf
 override.tf.json

@@ -1,16 +1,16 @@
 # E1: checks on every pull request to main. A failing step blocks the merge.
-# CI only plans. It never applies (that is cloudbuild/infra.yaml and the deploy-*.yaml pipelines, E2).
+# Terraform fmt and plan moved to cloudbuild/pr-terraform-plan.yaml (trigger poc-pr-terraform-plan), which also posts
+# the plan as a PR comment. Nothing here applies (that is cloudbuild/infra.yaml and the deploy-*.yaml pipelines, E2).
 #
 # Trigger: pull requests to main, created in Terraform. It supplies _PR_NUMBER.
 # Run by hand: gcloud builds submit --config cloudbuild/pr.yaml --substitutions=_PR_NUMBER=0 .
 #
-# Steps without a prerequisite yet (int files, dbt project, Dev 1/Dev 5 check scripts) print a
+# Steps without a prerequisite yet (dbt project, Dev 1/Dev 5 check scripts) print a
 # "SKIPPED" line and pass, so the check can be required from Day 3. Each skip is removed by
 # its owner's task landing; nothing here needs editing for that.
 
 substitutions:
   _PR_NUMBER: "0"
-  _TF_IMAGE: hashicorp/terraform:1.17
   _PY_IMAGE: python:3.12-slim
   _DBT_LAYERS: "stg prep build dq" # dataset per layer, see generate_schema_name (task 0.4)
 
@@ -21,62 +21,6 @@ options:
 timeout: 1500s
 
 steps:
-  # ---------------------------------------------------------------- Terraform
-  - id: tf-fmt
-    name: ${_TF_IMAGE}
-    entrypoint: sh
-    args: [-c, "terraform fmt -check -recursive -diff terraform/"]
-
-  # shared, dev and int plan in parallel: separate directories, separate state.
-  # -lock=false: a plan never writes state, and a PR must not wait on or block an apply.
-  - id: tf-shared
-    name: ${_TF_IMAGE}
-    waitFor: [tf-fmt]
-    dir: terraform/shared
-    entrypoint: sh
-    args:
-      - -c
-      - |
-        set -eu
-        terraform init -input=false -backend-config=backend.hcl
-        terraform validate
-        terraform plan -input=false -lock=false -var-file=terraform.tfvars -out=plan.out
-        echo "PLAN shared: $$(terraform show -no-color plan.out | grep -E '^(Plan:|No changes)' | head -1)"
-
-  - id: tf-dev
-    name: ${_TF_IMAGE}
-    waitFor: [tf-fmt]
-    dir: terraform/env
-    entrypoint: sh
-    args:
-      - -c
-      - |
-        set -eu
-        terraform init -input=false -backend-config=dev.backend.hcl
-        terraform validate
-        terraform plan -input=false -lock=false -var-file=dev.tfvars -out=plan.out
-        echo "PLAN dev: $$(terraform show -no-color plan.out | grep -E '^(Plan:|No changes)' | head -1)"
-
-  - id: tf-int
-    name: ${_TF_IMAGE}
-    waitFor: [tf-fmt]
-    dir: terraform/env
-    entrypoint: sh
-    args:
-      - -c
-      - |
-        set -eu
-        if [ ! -f int.tfvars ] || [ ! -f int.backend.hcl ]; then
-          echo "SKIPPED tf-int: int.tfvars / int.backend.hcl not written yet (E9, Day 9)"
-          exit 0
-        fi
-        # A separate copy: dev and int plan at the same time and each needs its own .terraform/
-        rm -rf /tmp/int && cp -r . /tmp/int && cd /tmp/int && rm -rf .terraform plan.out
-        terraform init -input=false -backend-config=int.backend.hcl
-        terraform validate
-        terraform plan -input=false -lock=false -var-file=int.tfvars -out=plan.out
-        echo "PLAN int: $$(terraform show -no-color plan.out | grep -E '^(Plan:|No changes)' | head -1)"
-
   # ------------------------------------------------------------------- Python
   # pytest exits 5 when it collects nothing; that is fine until each directory has tests.
   - id: pytest
@@ -175,6 +119,6 @@ steps:
   # ------------------------------------------------------------------ Summary
   - id: done
     name: ${_PY_IMAGE}
-    waitFor: [tf-shared, tf-dev, tf-int, pytest, rule-env-diff, rule-model-tests, rule-single-definition, dbt-build]
+    waitFor: [pytest, rule-env-diff, rule-model-tests, rule-single-definition, dbt-build]
     entrypoint: echo
     args: ["All PR checks passed for #${_PR_NUMBER}"]
