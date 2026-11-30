@@ -347,7 +347,8 @@ def build_transaction_sql(cfg: Config, plans: list[TablePlan]) -> tuple[str, dic
 
 def policy_names_present(runner, cfg: Config, layer: str) -> set[tuple[str, str]]:
     rows = runner.query(
-        f"SELECT table_name, policy_name FROM `{cfg.project}.{cfg.ds(layer)}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES"
+        "SELECT table_name, row_access_policy_name AS policy_name "
+        f"FROM `{cfg.project}.{cfg.ds(layer)}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES"
     )
     return {(r["table_name"], r["policy_name"]) for r in rows}
 
