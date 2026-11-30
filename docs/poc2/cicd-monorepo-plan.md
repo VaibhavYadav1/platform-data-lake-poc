@@ -561,6 +561,7 @@ The tag is the full commit SHA: `git show <sha>` shows the code. Images built be
 | 2026-11-30 | **The repository stays public**: GitHub branch protection is free only for public repositories | Vaibhav |
 | 2026-11-30 | **Triggers switched on in the branch** (`cloudbuild_main_trigger_disabled = false`, `cloudbuild_pr_plan_disabled = false`): created enabled by the first apply. First runs started by hand with `gcloud builds triggers run` (section 13, steps 5–6). `poc-pr-checks` stays off | Team |
 | 2026-11-30 | The PR comment token is optional: without it the PR check still plans and gates and prints the comment in its log | Team |
+| 2026-11-30 | `sa-cloudbuild` narrowed: secret values only for the 4 named secrets, state bucket read-only | Team |
 
 ## 12. Implementation log
 
@@ -596,12 +597,13 @@ the agent; every GCP command it ran was read-only.
 | 25 | Comment script: full diff (```diff, markers moved to column 0) only when GitHub reports the repo private; cut to fit 60,000 characters. Pipeline reads the token with gcloud in its own step, so a missing token no longer fails the build. `cloud-sdk:slim` has no python3, so the token is handed to the Python step through a private workspace file deleted on read | `test_post_plan_comment.py` 11 passed; comment step run in `python:3.12-slim` without token: prints, `NOT POSTED`, exit 0 |
 | 26 | Switched the triggers on in `terraform.tfvars` | Plan: 5 triggers `+ disabled = false` |
 | 27 | A plan of shared failed once: `failed to get database: g2` / `connection refused` on `postgres`. Cause: `poc-ops-db` was being stopped/started (night-off test at 11:36 UTC failed). Re-run with the instance RUNNABLE: OK. Documented in 13 step 3 and 14.5. All schedulers found PAUSED | `gcloud sql instances describe`, `gcloud scheduler jobs list` |
-| 28 | Final read-only plans | shared `1 import, 14 add, 8 change, 1 destroy`; dev `10 add, 1 change, 0 destroy` |
+| 28 | Read-only plans | shared `1 import, 14 add, 8 change, 1 destroy`; dev `10 add, 1 change, 0 destroy` |
+| 29 | Narrowed `sa-cloudbuild` (the PR build account): secret values per named secret (3 DB passwords the plan must read + the GitHub token) instead of project-wide; state bucket `objectViewer` instead of `objectUser` (a PR build can no longer overwrite or delete state). Found while doing it: the plan reads **all three** DB password secrets (`google_secret_manager_secret_version.db` refresh), and those passwords are also in the state as `random_password` | Plan: shared `1 import, 19 add, 8 change, 3 destroy` |
 
 **Read-only plans at the time of commit (as the human user, `-lock=false`):**
 
-- `shared`: **1 import, 14 add, 8 change, 1 destroy** (row 28).
-  - Destroy: `google_cloudbuild_trigger.main_deploy` only.
+- `shared`: **1 import, 19 add, 8 change, 3 destroy** (row 29).
+  - Destroy: `google_cloudbuild_trigger.main_deploy`; `sa-cloudbuild`'s project-wide `secretAccessor`; its state bucket grant (replaced: objectUser → objectViewer).
   - Add: 4 deploy triggers and `poc-pr-terraform-plan` (all **enabled**), secret `github-pr-comment-token` (empty), 6 deploy SA roles, the simulator dataset grant, `module.audit_sink...iamcredentials[0]`.
   - Change: `poc-pr-checks` (description), the simulator job (`G2DL_*` env vars), `sim_g2_datalake`
     labels and description, 4 alert policies and the case-event schema (line endings only).
@@ -659,8 +661,10 @@ terraform init -reconfigure -backend-config=backend.hcl
 terraform plan -var-file=terraform.tfvars -out=shared.tfplan
 ```
 
-Expect **`1 to import, 14 to add, 8 to change, 1 to destroy`**. The only destroy is
-`google_cloudbuild_trigger.main_deploy`; nothing may say `must be replaced`. Anything else: stop. Then:
+Expect **`1 to import, 19 to add, 8 to change, 3 to destroy`**. The 3 destroys are exactly:
+`google_cloudbuild_trigger.main_deploy`, `google_project_iam_member.cloudbuild["roles/secretmanager.secretAccessor"]`
+(replaced by per-secret grants) and `google_storage_bucket_iam_member.cloudbuild_state` (`must be replaced`: role
+objectUser → objectViewer). Nothing else may be destroyed or replaced. Anything else: stop. Then:
 
 ```powershell
 terraform apply shared.tfplan
@@ -781,9 +785,14 @@ whole comment; the check result doesn't depend on the comment.
 - **Pull requests from forks:** the triggers use `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`. A PR from someone
   without write access doesn't build until a collaborator comments `/gcbrun`. **Read that PR's changes to
   `cloudbuild/`, `scripts/` and `terraform/` before commenting**: the build runs the PR's own pipeline file, as
-  `sa-cloudbuild`, which can read secret values (including the GitHub token and the database passwords).
+  `sa-cloudbuild`, which can read the GitHub token, the three database passwords (needed to plan) and the Terraform
+  state (which also holds those passwords).
 - The token can only comment on pull requests of this one repository (14.3), and it expires.
-- `sa-cloudbuild` stays read-only: it plans, never applies.
+- `sa-cloudbuild` stays read-only: it plans, never applies. Its secret access is granted per secret (the 3 DB
+  passwords and the GitHub token, `cloudbuild_sa.tf`), so a secret added later is not readable by PR builds unless
+  granted on purpose. The state bucket is read-only for it (`objectViewer`): a PR build can't overwrite or delete
+  state. If the first PR plan fails at `terraform init` with a 403 on the bucket, the role needs `storage.buckets.get`
+  too: add `roles/storage.legacyBucketReader` on the bucket (still read-only).
 - Everything in the repository is world-readable: never commit secrets, tokens or plan files (`plan.out` and
   `*.tfplan` are in `.gitignore`).
 
