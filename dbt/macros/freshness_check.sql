@@ -46,13 +46,21 @@
       {% set window = '' %}
     {% endif %}
 
-    {% set measured = run_query(
-      'select max(timestamp(' ~ row['ts_column'] ~ ')) as newest_ts, '
-      ~ 'timestamp_diff(current_timestamp(), max(timestamp(' ~ row['ts_column'] ~ ')), second) / 60.0 as age_minutes '
-      ~ 'from `' ~ target.project ~ '.' ~ dataset ~ '.' ~ table ~ '`' ~ window
-    ) %}
-    {% set newest = measured.rows[0]['newest_ts'] %}
-    {% set age = measured.rows[0]['age_minutes'] %}
+    {# A table that does not exist (a disabled model, a source not delivered yet) is a breach with unknown age.
+       Without this check the query fails and the whole run-operation stops with it. #}
+    {% set relation = adapter.get_relation(database=target.project, schema=dataset, identifier=table) %}
+    {% if relation is none %}
+      {% set newest = none %}
+      {% set age = none %}
+    {% else %}
+      {% set measured = run_query(
+        'select max(timestamp(' ~ row['ts_column'] ~ ')) as newest_ts, '
+        ~ 'timestamp_diff(current_timestamp(), max(timestamp(' ~ row['ts_column'] ~ ')), second) / 60.0 as age_minutes '
+        ~ 'from `' ~ target.project ~ '.' ~ dataset ~ '.' ~ table ~ '`' ~ window
+      ) %}
+      {% set newest = measured.rows[0]['newest_ts'] %}
+      {% set age = measured.rows[0]['age_minutes'] %}
+    {% endif %}
     {% set promise = row['promise_minutes'] %}
     {% set breached = age is none or age | float > promise | float %}
 
@@ -74,6 +82,7 @@
         'measured_on': row['measured_on'],
         'age_minutes': (age | float | round(1)) if age is not none else none,
         'promise_minutes': promise | int,
+        'table_missing': relation is none,
         'run_id': invocation_id
       })) %}
     {% else %}

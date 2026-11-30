@@ -66,7 +66,7 @@ def commands(monkeypatch):
     return ran
 
 
-FACTS = ["fct_alert", "fct_alert_history", "fct_work_order", "fct_case", "fct_wheel_event"]
+FACTS = ["fct_alert", "fct_alert_history", "fct_work_order", "fct_wheel_event"]  # fct_case is disabled in tables.yaml
 
 
 def go(runner, commands, facts=FACTS):

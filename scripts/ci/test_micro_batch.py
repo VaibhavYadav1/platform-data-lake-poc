@@ -74,16 +74,52 @@ def test_source_freshness_is_warn_only(doc):
 def test_freshness_check_runs_after_publish_with_run_operation(doc):
     names = [name_of(s) for s in steps_of(doc["main"])]
     assert names.index("freshness") > names.index("build_publish")
-    inner = main_step(doc, "freshness")["switch"][0]["steps"][0]["run_freshness_check"]
+    gate = named(main_step(doc, "freshness")["switch"][0]["steps"], "decide_freshness")
+    inner = named(gate["switch"][0]["steps"], "run_freshness_check")
     assert inner["args"]["job_args"][:3] == ["dbt", "run-operation", "freshness_check"]
+
+
+def test_freshness_check_is_throttled_by_the_last_successful_check(doc):
+    steps = main_step(doc, "freshness")["switch"][0]["steps"]
+    gate = named(steps, "check_last_freshness")
+    query = named(gate["try"]["steps"], "query_last_check")["args"]["body"]["query"]
+    assert "step = 'freshness' AND status = 'SUCCESS'" in query
+    skipped = named(named(steps, "decide_freshness")["switch"][1]["steps"], "log_freshness_throttled")
+    assert skipped["args"]["status"] == "SKIPPED"
+    # a failed lookup must run the check, never skip it
+    assert named(steps, "init_freshness_gate")["assign"][1] == {"should_run_freshness": True}
+
+
+def named(steps, name):
+    return next(s[name] for s in steps if name in s)
+
+
+def crm_steps(doc):
+    return main_step(doc, "load_crm")["switch"][0]["steps"]
 
 
 def test_crm_loader_is_gated_by_run_crm_loader(doc):
     cases = main_step(doc, "load_crm")["switch"]
     assert cases[0]["condition"] == "${run_crm_loader}"
-    assert cases[0]["steps"][0]["run_crm_loader_job"]["args"]["warn_only"] is False
+    assert named(crm_steps(doc), "run_crm_loader_job")["args"]["warn_only"] is False
     # when it is off the skip is still logged
     assert cases[1]["steps"][0]["log_load_crm_skipped"]["call"] == "log_step"
+
+
+def test_a_missing_crm_bucket_fails_loudly_before_the_loader_runs(doc):
+    steps = crm_steps(doc)
+    names = [next(iter(s)) for s in steps]
+    assert names.index("check_crm_bucket") < names.index("run_crm_loader_job")
+    guard = named(steps, "check_crm_bucket")["switch"][0]
+    assert guard["condition"] == '${crm_bucket == ""}'
+    assert [next(iter(s)) for s in guard["steps"]] == ["log_no_crm_bucket", "raise_no_crm_bucket"]
+    assert named(guard["steps"], "log_no_crm_bucket")["args"]["status"] == "FAILED"
+
+
+def test_the_loader_gets_bucket_prefix_and_project_as_arguments(doc):
+    job_args = named(crm_steps(doc), "run_crm_loader_job")["args"]["job_args"]
+    for flag in ('"--bucket", crm_bucket', '"--prefix", crm_prefix', '"--project", project_id'):
+        assert flag in job_args
 
 
 def test_every_job_step_is_logged_by_run_job(doc):

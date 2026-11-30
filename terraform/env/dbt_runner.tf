@@ -7,7 +7,7 @@
 variable "image_tag" {
   description = "Git commit SHA of the dbt-runner image. Cloud Build sets it as TF_VAR_image_tag; by hand: -var image_tag=<sha>."
   type        = string
-  default     = "latest"  # Changed from "" to "latest" for local development
+  default     = "latest" # Changed from "" to "latest" for local development
 }
 
 resource "google_cloud_run_v2_job" "dbt_runner" {

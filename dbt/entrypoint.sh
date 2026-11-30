@@ -15,7 +15,8 @@ PUBLISH=/app/orchestration/publish
 
 case "${1:-}" in
   microbatch)
-    dbt build --exclude tag:daily --target "$TARGET"
+    shift   # whatever follows (the workflow's E11 "--vars ...") goes to dbt build
+    dbt build --exclude tag:daily --target "$TARGET" "$@"
     dbt_rc=$?
     python "$PUBLISH/publish.py" --env "$TARGET" --dbt-exit-code "$dbt_rc"
     publish_rc=$?

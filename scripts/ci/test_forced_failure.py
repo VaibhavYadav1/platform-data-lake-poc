@@ -72,7 +72,7 @@ def test_default_build_arguments_are_just_microbatch(doc):
 def test_dbt_vars_become_dash_dash_vars_on_the_build(doc):
     switch = step(doc, "add_dbt_vars")["switch"][0]
     assert switch["condition"] == "${dbt_vars != null}"
-    assert switch["assign"] == [{"build_args": '${["microbatch", "--vars", dbt_vars]}'}]
+    assert switch["assign"] == [{"build_args": '${list.concat(["microbatch", "--vars"], [dbt_vars])}'}]
 
 
 def test_only_the_build_step_receives_the_vars(doc):

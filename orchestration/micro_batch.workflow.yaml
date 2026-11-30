@@ -45,6 +45,8 @@ main:
           - env_name: ${default(map.get(cfg, "env"), sys.get_env("POC_ENV", "dev"))}
           - run_crm_loader: ${default(map.get(cfg, "run_crm_loader"), sys.get_env("POC_RUN_CRM_LOADER", "false") == "true")}
           - run_freshness: ${default(map.get(cfg, "run_freshness"), true)}
+          # The freshness check is skipped when the last successful one is younger than this (same 8 minutes as the watchdog).
+          - freshness_threshold_seconds: ${default(map.get(cfg, "freshness_threshold_seconds"), 480)}
           - dbt_vars: ${map.get(cfg, "dbt_vars")}
           - dbt_job: ${default(map.get(cfg, "dbt_job"), "poc-dbt-runner-" + env_name)}
           - crm_job: ${default(map.get(cfg, "crm_job"), "poc-crm-loader")}
@@ -187,7 +189,7 @@ main:
         switch:
           - condition: ${dbt_vars != null}
             assign:
-              - build_args: ${["microbatch", "--vars", dbt_vars]}
+              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
     - build_publish:
         call: run_job
         args:
@@ -199,24 +201,76 @@ main:
           step: "build_publish"
           warn_only: false
 
-    # ---- freshness --------------------------------------------------------------------------
+    # ---- freshness: runs only when the last successful check is older than the threshold ----
+    # Same 8 minutes as the watchdog (freshness_threshold_seconds). Any problem reading the last check time
+    # means "run it": a check that runs too often is harmless, one that never runs is not.
     - freshness:
         switch:
           - condition: ${run_freshness}
             steps:
-              - run_freshness_check:
-                  call: run_job
-                  args:
-                    ctx: ${ctx}
-                    job: ${dbt_job}
-                    job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
-                    timeout: ${dbt_timeout_seconds}
-                    step_order: 5
-                    step: "freshness"
-                    warn_only: false
+              - init_freshness_gate:
+                  assign:
+                    - seconds_since_last: null
+                    - should_run_freshness: true
+              - check_last_freshness:
+                  try:
+                    steps:
+                      - query_last_check:
+                          call: googleapis.bigquery.v2.jobs.query
+                          args:
+                            projectId: ${project_id}
+                            body:
+                              query: '${"SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), MAX(finished_at), SECOND) AS s FROM `" + project_id + "." + ctx.ops_dataset + "." + ctx.table_id + "` WHERE step = ''freshness'' AND status = ''SUCCESS''"}'
+                              useLegacySql: false
+                              timeoutMs: 10000
+                          result: last_check_response
+                      - read_last_check_time:
+                          switch:
+                            - condition: ${len(default(map.get(last_check_response, "rows"), [])) > 0}
+                              assign:
+                                - seconds_since_last: ${last_check_response.rows[0].f[0].v}
+                      - decide_from_age:
+                          switch:
+                            - condition: ${seconds_since_last != null}
+                              assign:
+                                - should_run_freshness: ${double(seconds_since_last) > freshness_threshold_seconds}
+                  except:
+                    as: query_err
+                    steps:
+                      - log_query_failure:
+                          call: sys.log
+                          args:
+                            severity: WARNING
+                            text: '${"Could not read the last freshness check time, running the check: " + default(map.get(query_err, "message"), "unknown error")}'
+              - decide_freshness:
+                  switch:
+                    - condition: ${should_run_freshness}
+                      steps:
+                        - run_freshness_check:
+                            call: run_job
+                            args:
+                              ctx: ${ctx}
+                              job: ${dbt_job}
+                              job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
+                              timeout: ${dbt_timeout_seconds}
+                              step_order: 5
+                              step: "freshness"
+                              warn_only: false
+                    - condition: true
+                      steps:
+                        - log_freshness_throttled:
+                            call: log_step
+                            args:
+                              ctx: ${ctx}
+                              step_order: 5
+                              step: "freshness"
+                              entity: ${dbt_job}
+                              status: "SKIPPED"
+                              error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
+                              started: ${sys.now()}
           - condition: true
             steps:
-              - log_freshness_skipped:
+              - log_freshness_disabled:
                   call: log_step
                   args:
                     ctx: ${ctx}
