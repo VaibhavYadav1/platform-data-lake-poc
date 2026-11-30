@@ -1,0 +1,47 @@
+# Cloud Run Job Configurations for Cost Estimation
+#
+# runs_per_month = runs_per_hour x hours_per_day x days_per_week x weeks_per_month
+# (12 h/day x 5 days x 4 weeks: the pipeline is paused at night and at weekends by night-off.)
+# avg_duration_seconds is only a fallback, used when --live-durations finds no executions.
+# Any value here can be overridden on the command line with --set JOB.FIELD=VALUE.
+
+jobs:
+  - name: poc-source-simulator
+    description: Source simulator - generates G2 changes, case events, CRM exports
+    cpu: 1                      # vCPUs
+    memory_gib: 0.5             # 512 MiB
+    timeout_seconds: 300
+    avg_duration_seconds: 40
+    runs_per_hour: 12           # every 5 minutes
+    hours_per_day: 12
+    days_per_week: 5
+    weeks_per_month: 4
+    notes: "Cloud Scheduler, every 5 minutes"
+
+  - name: poc-crm-loader
+    description: CRM loader - processes CRM exports from GCS to BigQuery
+    cpu: 1
+    memory_gib: 0.5             # 512 MiB
+    timeout_seconds: 900
+    avg_duration_seconds: 30
+    runs_per_hour: 4            # every 15 minutes
+    hours_per_day: 12
+    days_per_week: 5
+    weeks_per_month: 4
+    notes: "Started by micro_batch workflow, every 15 minutes"
+
+  - name: poc-dbt-runner-dev
+    description: dbt runner with publish.py - runs dbt build and publishes to BigQuery
+    cpu: 2
+    memory_gib: 2.0
+    timeout_seconds: 900
+    avg_duration_seconds: 180
+    runs_per_hour: 4            # every 15 minutes
+    hours_per_day: 12
+    days_per_week: 5
+    weeks_per_month: 4
+    notes: "Started by micro_batch workflow, every 15 minutes in dev"
+
+# Defaults for --region / --project
+region: us-central1
+project: gks-datalake-poc2-dev
