@@ -440,16 +440,18 @@ def publish(
         plans.append(plan)
         log("PLANNED", table=t.name, partitions=len(plan.dates) if t.is_fact else None)
 
-    # The tenant policy reads sec_<env>.map_tenant_access. Without it, CREATE ROW ACCESS POLICY fails half-way
-    # through the set-up with an unclear error, so stop here, before anything changes (D3/D4).
+    # TEMPORARY: the tenant policy reads sec_<env>.map_tenant_access. While that table does not exist (its source
+    # g2_store_access is not available yet), CREATE ROW ACCESS POLICY would fail with a 404. Skip every policy
+    # that reads it, for both the set-up and the post-publish check, and carry on with the others. The tenant
+    # tables then have only the all-rows policy, so tenant principals see zero rows (fails closed). Once the
+    # table exists or is published in the same run, this does nothing.
     if policies and any(p.table.tenant_scoped for p in plans):
         mapping_planned = any(p.table.name == "map_tenant_access" and p.table.dataset == "sec" for p in plans)
         if not mapping_planned and not get_columns(runner, cfg, "sec", "map_tenant_access"):
-            raise PublishError(
-                f"{cfg.ds('sec')}.map_tenant_access does not exist and is not in tables.yaml, so the tenant row "
-                "policy cannot be created. Seed store_access, enable map_tenant_access (D3) and publish it first. "
-                "Nothing was published."
-            )
+            skipped = [pol.name for pol in policies if "map_tenant_access" in pol.template]
+            if skipped:
+                log("POLICIES_SKIPPED", "WARNING", policies=skipped, reason=f"{cfg.ds('sec')}.map_tenant_access missing")
+                policies = [pol for pol in policies if pol.name not in skipped]
 
     # Step 3: set-up, outside the transaction
     if dry_run:
