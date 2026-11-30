@@ -26,8 +26,6 @@ steps:
   # pulls data-lake-schema from the Phase 1 project's private registry, which this project's builds can't read.
   # So this step also proves `tick` imports nothing the image lacks (test_tick_does_not_need_data_lake_schema).
   #   --ignore test_baseline, test_scripted: they test seed/batches, which need data-lake-schema (local only).
-  #   --deselect test_plant_issues_adds_unknown_type: fails every run, not a deploy problem: plant_issues adds
-  #     ACC99999 with probability 0.3 and seed 42 misses it. Remove once the test or plant_issues is fixed (B2 owner).
   # Database tests skip themselves without SIM_TEST_PG (simulator/tests/conftest.py); every other test must pass.
   - id: test
     name: python:3.12-slim
@@ -39,8 +37,7 @@ steps:
         pip install --quiet --no-cache-dir -r simulator/requirements-runtime.txt "pytest>=8,<9"
         python -m pytest simulator/tests -q -p no:cacheprovider \
           --ignore=simulator/tests/test_baseline.py \
-          --ignore=simulator/tests/test_scripted.py \
-          --deselect=simulator/tests/test_crm_export.py::test_plant_issues_adds_unknown_type
+          --ignore=simulator/tests/test_scripted.py
 
   - id: build-push
     name: gcr.io/cloud-builders/docker

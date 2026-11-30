@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Code for steps 1–4 written locally on 2026-11-30 (on top of `9dfb222`): **not committed, nothing applied, no build run, triggers on hold.** See section 11 for what's done and what's next. |
+| **Status** | Implemented on branch `feat/cicd-per-service-deploy`, **not merged, not applied**. Decisions: section 11. Log: section 12. Merge and deploy runbook: section 13. |
 | **Replaces** | The single `poc-main-deploy` trigger and `cloudbuild/main.yaml` (E2). |
 | **Audience** | A developer or an AI agent implementing it step by step. Every step has a "done when". |
 | **Scope** | Sandbox project only (D-22). Pushes go straight to `main` (no PRs). |
@@ -132,8 +132,10 @@ Found while implementing (2026-11-30):
 | B14 | High | `google-cloud-bigquery` was missing from `simulator/requirements-runtime.txt` ("add with A9" was never done). Once the job gets `G2DL_PROJECT`, the tick raises "wheel_writer dependencies are missing". | [requirements-runtime.txt](../../simulator/requirements-runtime.txt) | Added `google-cloud-bigquery>=3.25,<4` |
 | B15 | High | A9's Terraform was never applied. The `sim_g2_datalake` dataset was created by hand (not in state, so the plan would fail with 409), and the live job has no `G2DL_PROJECT`/`G2DL_DATASET` env vars and no write grant on the dataset. Even with new code, no wheel events would be written. | Plan: dataset "will be created", job env "+ G2DL_*" | `import` block in [simulator.tf](../../terraform/shared/simulator.tf). The apply adds the env vars and grant |
 | B16 | Med | The simulator tests can't install `requirements-dev.txt` in Cloud Build: it pulls `data-lake-schema` from the Phase 1 project's private registry. | [simulator/requirements.txt](../../simulator/requirements.txt) | The pipeline installs `requirements-runtime.txt` + pytest (what the image ships) and skips `test_baseline.py`/`test_scripted.py` (seed only) |
-| B17 | Med | `test_plant_issues_adds_unknown_type` always fails: `plant_issues` adds `ACC99999` with probability 0.3 and the test's seed 42 misses. A test or code bug (B2 owner), not a deploy problem. | `simulator/crm_export.py:214` | Deselected in `deploy-simulator.yaml` with a comment. **Owner to fix, then remove the deselect** |
-| B18 | Low | `test_manifest_has_correct_metadata` fails on Windows only (size 871 vs 864, CRLF). Passes on Linux. | Local run vs `python:3.12-slim` | None needed for CI |
+| B17 | Med | `--plant-issues` planted the unknown customer type (DQ36) only 30% of the time, so most acceptance runs planted nothing, and `test_plant_issues_adds_unknown_type` always failed (seed 42 misses). POC B requires the simulator to be *able to* plant one. | `simulator/crm_export.py` `plant_issues` | **Fixed:** always planted when asked. Test passes; no deselect in CI |
+| B18 | Med | CRM export files were written in text mode, so on Windows `
+` became `
+` and the files no longer matched the size and MD5 in `manifest.json`. The CRM loader checks both, so **an export written on Windows was rejected**. Linux (the cloud tick) was not affected. `test_manifest_has_correct_metadata` failed on Windows only. | `write_export_folder` in `simulator/crm_export.py` | **Fixed:** files written as bytes |
 | B19 | Low | `cpu = "1"` in config vs `"1000m"` from the API, and the container `name` set by gcloud, show as an in-place diff on every job. Cosmetic: the apply is a no-op. | Plans of shared and dev | Optional: write `"1000m"`/`"2000m"` in the job resources |
 
 ---
@@ -272,6 +274,8 @@ LABEL org.opencontainers.image.revision=$GIT_SHA \
 ```
 
 **3b. `cloudbuild/deploy-simulator.yaml`**
+
+> The committed [deploy-simulator.yaml](../../cloudbuild/deploy-simulator.yaml) supersedes the snippet below: its test step installs `requirements-runtime.txt` + pytest instead of `requirements-dev.txt` (B16) and skips the two seed-only test files.
 
 ```yaml
 # Deploy the source simulator on pushes to main that touch simulator/ (trigger poc-deploy-simulator).
@@ -541,43 +545,206 @@ The tag is the full commit SHA: `git show <sha>` shows the code. Images built be
 
 ---
 
-## 11. Implementation status (2026-11-30)
+## 11. Decisions
 
-Everything below is in the working tree only: **not committed, not pushed, nothing applied, no build run**. Triggers stay
-on hold (`cloudbuild_main_trigger_disabled = true` for the deploy triggers, `cloudbuild_triggers_disabled = true` for PR checks).
-
-| Step | State | Notes |
+| Date | Decision | Who |
 | --- | --- | --- |
-| 1 Deploy SA roles | Code done | Added `secretmanager.admin`, `pubsub.admin`, `run.admin`, `storage.admin`, `bigquery.admin`, `datacatalog.categoryAdmin` (one per IAM-member type in the code). 1a (plan as the SA) **not run**: granting yourself Token Creator on the SA needs you to run it |
-| 2 Terraform ignores images | Code done | `ignore_changes` on 3 jobs, `simulator_image` removed, `.gitattributes` (Terraform and Cloud Build files only, so teammates' CRLF dbt/simulator files are untouched), `import` block for `sim_g2_datalake` |
-| 3 Service pipelines | Code done | `deploy-simulator.yaml`, `deploy-crm-loader.yaml`, `deploy-dbt-runner.yaml`. Test steps pass in `python:3.12-slim` (simulator 40 passed / 6 skipped / 1 deselected, loader 25 passed). Simulator image builds locally and starts. Simulator fixes B13, B14 |
-| 4 Infra pipeline and triggers | Code done | `infra.yaml`, `main.yaml` deleted, 4 triggers via `for_each`, README and references updated |
-| 5 Enable triggers | Not started | On hold by decision |
-| 6 Verify simulator | Not started | Needs the deploy |
+| 2026-11-30 | Per-service push triggers with `included_files`. Terraform ignores job images; deploy pipelines set them with `gcloud run jobs update` | Team |
+| 2026-11-30 | **The single `poc-main-deploy` trigger and `cloudbuild/main.yaml` are deprecated** and removed by this branch (agreed with Vaibhav, who had enabled it in `18f5373`) | Team |
+| 2026-11-30 | Triggers on **push to `main`**, not on a "PR merged" event: Cloud Build has no separate merge event (a merge *is* a push to `main`), and the team commits straight to `main` | Team |
+| 2026-11-30 | Deploy triggers stay **on hold** (`cloudbuild_main_trigger_disabled = true`) until the first apply and hand-run deploys pass. `poc-pr-checks` stays off | Team |
+| 2026-11-30 | Work goes on branch `feat/cicd-per-service-deploy`, not straight to `main`. The human merges and applies | Team |
+| 2026-11-30 | The POC D changes that were committed but not yet applied (10 dataset IAM members in dev, `iamcredentials` audit config in shared) go live with this apply. Owners confirmed they are ready | POC D owners |
+| 2026-11-30 | Simulator fixes B13 and B14 were told to their authors. B17 and B18 were fixed on this branch (no hand-off needed) | Team |
 
-**Read-only plans (as the human user, `-lock=false`):**
+## 12. Implementation log
 
-- `shared`: **1 import, 12 add, 8 change, 1 destroy.** Destroy = `poc-main-deploy` (expected). Import = `sim_g2_datalake`.
-  Add = 4 triggers, 6 deploy SA roles, the simulator's dataset grant, and `audit_sink` `iamcredentials` audit config (POC D,
-  pending from someone else). Change = 2 jobs (simulator gets `G2DL_*` env vars; cosmetic cpu/name on both), dataset
-  labels and description, 4 alert policies and the case-event Pub/Sub schema (**CRLF → LF only**, verified; the schema
-  update creates a new schema revision with the same content).
-- `env` (dev): **10 add, 1 change, 0 destroy.** Add = 10 `module.security` BigQuery dataset IAM members (POC D, pending
-  from someone else). Change = `poc-dbt-runner-dev` labels, `deletion_protection` true → false, cosmetic cpu/name. No image change.
+All on 2026-11-30, branch `feat/cicd-per-service-deploy` (from `main` at `18f5373`). Nothing was pushed or applied by
+the agent; every GCP command it ran was read-only.
 
-**Next, in this order (each one needs your go-ahead):**
+| # | What was done | Evidence / result |
+| --- | --- | --- |
+| 1 | Checked live state: job images, Artifact Registry tags, triggers, schedulers, recent builds | Section 2. Simulator on `b2ec315`; crm-loader and dbt-runner on hand-set digests; tick ENABLED |
+| 2 | Read the logs of the failed `poc-main-deploy` runs (26 Nov, and `ac4de2da` on `18f5373` today) | All failed at `apply-shared` with 403s on Pub/Sub IAM (and, on 26 Nov, the Datastream secret). Bug B1 |
+| 3 | Added 6 roles to `sa-cloudbuild-deploy`, one per resource-level IAM type in the code (`cloudbuild_main.tf`) | Plan shows 6 `google_project_iam_member` to add |
+| 4 | Tried step 1a (plan as the deploy SA). The agent did **not** run the Token Creator grant (it needs the human) | `iam.serviceAccounts.getAccessToken` denied, as expected. Procedure: section 13, step 5 |
+| 5 | Added `lifecycle.ignore_changes` on the image of `poc-source-simulator`, `poc-crm-loader` and `poc-dbt-runner-<env>`. Removed `simulator_image` from code and tfvars; the simulator image is built from `var.image_tag` (`latest`), used only when the job is created | Plan: no `image` change on any job |
+| 6 | Found `sim_g2_datalake` exists but isn't in state (the plan wanted to create it, which fails with 409). Added an `import` block | Plan: `1 to import` |
+| 7 | Found the simulator job lacks A9's `G2DL_*` env vars and dataset grant (B15). No code change needed: the apply adds them | Plan: `+ env G2DL_PROJECT`, `+ G2DL_DATASET`, dataset IAM member to add |
+| 8 | Added `.gitattributes` (LF for `*.tf`, `*.tfvars`, `*.hcl`, `*.sh`, `*.avsc`, workflow YAMLs, `cloudbuild/*.yaml`) and converted those files. Teammates' CRLF dbt and simulator files were deliberately left alone | `git ls-files --eol`: 74 files `i/lf w/lf attr/text` |
+| 9 | Checked the extra plan changes caused by line endings | 4 alert policy `documentation` fields and the case-event schema `definition`: the only difference is `\r\n` → `\n` |
+| 10 | Wrote `deploy-simulator.yaml`, `deploy-crm-loader.yaml`, `deploy-dbt-runner.yaml` and `infra.yaml`; deleted `main.yaml`; created 4 triggers via `for_each` with `included_files`; updated the README and old references | `yaml.safe_load` OK; `terraform fmt -check` and `validate` OK |
+| 11 | Ran the simulator tests the way the pipeline does, in `python:3.12-slim` | Found B13 (image would crash) and B16 (private registry). Fixed B13 in `cli.py` and B14 in `requirements-runtime.txt`; the pipeline installs the runtime requirements |
+| 12 | Built the simulator image locally (not pushed) | `python -m simulator --help` works; `simulator.cli`, `tick`, `wheel_writer` and `google.cloud.bigquery` import; revision label set |
+| 13 | Ran the CRM loader tests the way its pipeline does | 25 passed |
+| 14 | Pulled `18f5373` (Vaibhav: `cloudbuild_main_trigger_disabled`, `poc-main-deploy` enabled). Merged by hand: his switch now drives the 4 push triggers and is set to `true`; `cloudbuild_triggers_disabled` now covers `poc-pr-checks` only | Plan: `main_deploy` (enabled) destroyed, 4 triggers created with `disabled = true` |
+| 15 | Committed `47fc412` on the branch | 21 files |
+| 16 | Fixed B17 (`plant_issues` always plants when asked) and B18 (export files written as bytes); removed the deselect from `deploy-simulator.yaml` | Simulator tests: Windows 48 passed / 9 skipped; Linux (as CI) 41 passed / 6 skipped; 0 failed, 0 deselected |
+| 17 | Rewrote the status section as a record (sections 11–13) and committed | This file |
 
-1. Commit (and push, once allowed). The triggers are disabled, so a push starts nothing.
-2. Apply `shared`, then `env` (dev), from this LF checkout, after reviewing the plans above again.
-   Order matters: this also gives the simulator job its `G2DL_*` env vars and dataset grant.
-3. Run `deploy-simulator.yaml` once by hand (`gcloud builds submit ... --service-account=...sa-cloudbuild-deploy...`,
-   see the file header). It runs tests, builds, pushes, updates the job and runs one smoke tick.
-4. Optionally run `deploy-crm-loader.yaml` and `deploy-dbt-runner.yaml` by hand, to move those jobs from hand-set digests to SHA tags.
-5. Step 6 checks. Then update the POC A guide (17.0 log, 5.1 status, section 21).
+**Read-only plans at the time of commit (as the human user, `-lock=false`):**
 
-**Update 2026-11-30, after `18f5373` (Vaibhav, 16:21):** that commit added `cloudbuild_main_trigger_disabled` and turned
-`poc-main-deploy` **on**, and it was applied: the trigger is live. Its first run (on `18f5373`) built all three images
-and then failed at `apply-shared` on bug B1 (Pub/Sub IAM 403), so until this branch is applied **every push to main
-starts a build that fails**. On this branch the same switch now drives the four new push triggers, and it's set to
-`true` (on hold) until step 5. Agree with Vaibhav before merging: merging and applying replaces his enabled trigger with
-four disabled ones.
+- `shared`: **1 import, 12 add, 8 change, 1 destroy.**
+  - Destroy: `google_cloudbuild_trigger.main_deploy` only.
+  - Add: 4 triggers (disabled), 6 deploy SA roles, the simulator dataset grant, `module.audit_sink...iamcredentials[0]`.
+  - Change: the simulator job (`G2DL_*` env vars, cosmetic cpu/name), the crm-loader job (cosmetic), `sim_g2_datalake`
+    labels and description, 4 alert policies and the case-event schema (line endings only).
+- `env` (dev): **10 add, 1 change, 0 destroy.**
+  - Add: 10 `module.security` dataset IAM members.
+  - Change: `poc-dbt-runner-dev` labels, `deletion_protection` true → false, cosmetic cpu/name.
+
+## 13. Merge and deploy runbook
+
+Run these from the repo root in PowerShell, as a user with Owner (or equivalent) on `gks-datalake-poc2-dev`. Record
+each step's outcome in section 12 as you go.
+
+### Before merging
+
+| To-do | State |
+| --- | --- |
+| Agree the deprecation of `poc-main-deploy` with Vaibhav | Done (section 11) |
+| Tell the authors about the simulator fixes (B13, B14) | Done |
+| Fix the always-failing CRM test (B17) | Done on the branch (B18 too) |
+| POC D owners ready for their pending changes to go live | Done |
+| Bring the branch up to date with `main` (step 1 below) | At merge time |
+
+### Step 1: update the branch
+
+```powershell
+git switch feat/cicd-per-service-deploy
+git fetch origin; git merge origin/main          # resolve conflicts, if any
+terraform fmt -check -recursive terraform
+```
+
+If the merge touched `terraform/`, run both plans again (steps 3–4, `plan` only) and compare them with section 12.
+
+### Step 2: merge into main and push
+
+```powershell
+git switch main; git pull --ff-only
+git merge --no-ff feat/cicd-per-service-deploy
+git push origin main
+```
+
+This push starts the old `poc-main-deploy` one last time, because it's still enabled in GCP until step 3. It fails at
+once, because `cloudbuild/main.yaml` no longer exists in that commit, so nothing is applied. This is expected.
+
+### Step 3: apply shared
+
+```powershell
+cd terraform/shared
+terraform init -backend-config=backend.hcl
+terraform plan -var-file=terraform.tfvars -out=shared.tfplan
+```
+
+Read the plan. It must match section 12: the only destroy is `google_cloudbuild_trigger.main_deploy`, and nothing says
+`must be replaced`. If anything else appears, stop. Otherwise:
+
+```powershell
+terraform apply shared.tfplan
+```
+
+Apply from this checkout, which has LF line endings thanks to `.gitattributes`. Applying from a checkout made before
+`.gitattributes` existed brings the CRLF false diffs back.
+
+### Step 4: apply env (dev)
+
+```powershell
+cd ../env
+terraform init -reconfigure -backend-config=dev.backend.hcl
+terraform plan -var-file=dev.tfvars -out=dev.tfplan      # expect 10 add, 1 change, 0 destroy
+terraform apply dev.tfplan
+cd ../..
+```
+
+### Step 5: check the deploy account can run Terraform (plan step 1a)
+
+**Why:** CD runs `terraform apply` as `sa-cloudbuild-deploy`. Running a plan *as* that account proves it now has every
+permission it needs, before any trigger is switched on. A missing role shows up here as a 403, not as a failed build
+later. This works best after step 3, once the new roles exist.
+
+**How it works:** Terraform's Google provider, and the GCS backend that holds the state, read the environment variable
+`GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`. When it's set, they ask IAM for a short-lived token for that account and act as
+it. Asking for that token needs the role **Service Account Token Creator** on that one account. Granting it on the
+account, not the project, lets you impersonate only this account.
+
+```powershell
+$P  = "gks-datalake-poc2-dev"
+$SA = "sa-cloudbuild-deploy@$P.iam.gserviceaccount.com"
+$ME = gcloud config get account
+
+# 1. Allow yourself to impersonate the deploy account (needs Owner or Service Account Admin)
+gcloud iam service-accounts add-iam-policy-binding $SA --member="user:$ME" `
+  --role="roles/iam.serviceAccountTokenCreator" --project $P
+# IAM changes can take a minute to apply. If step 2 says getAccessToken denied, wait and retry.
+
+# 2. Plan both stacks as the deploy account (-lock=false: a plan never writes state)
+$env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT = $SA
+cd terraform/shared
+terraform init -reconfigure -backend-config=backend.hcl
+terraform plan -lock=false -var-file=terraform.tfvars 2>&1 | Select-String "Error|403|No changes|Plan:"
+cd ../env
+terraform init -reconfigure -backend-config=dev.backend.hcl
+terraform plan -lock=false -var-file=dev.tfvars 2>&1 | Select-String "Error|403|No changes|Plan:"
+cd ../..
+
+# 3. Stop impersonating and remove the grant (least privilege)
+Remove-Item Env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+gcloud iam service-accounts remove-iam-policy-binding $SA --member="user:$ME" `
+  --role="roles/iam.serviceAccountTokenCreator" --project $P
+```
+
+**Done when:** both plans finish with no `Error` line, showing only the cosmetic B19 changes or `No changes`. For
+each 403:
+1. Note the permission it names.
+2. Add the narrowest predefined role that contains it to `google_project_iam_member.cloudbuild_deploy` in
+   `cloudbuild_main.tf`.
+3. Apply shared again, as yourself, and repeat this step.
+
+### Step 6: confirm both stacks are clean
+
+Run `terraform plan` (as yourself) in `shared` and in `env`. Only the cosmetic cpu/name difference on the jobs (B19)
+may remain.
+
+### Step 7: deploy the simulator by hand
+
+The triggers are off, so run the pipeline directly. It runs the tests, builds and pushes the image, points the job at
+it, and runs one tick.
+
+```powershell
+gcloud builds submit --project gks-datalake-poc2-dev --config cloudbuild/deploy-simulator.yaml `
+  --service-account=projects/gks-datalake-poc2-dev/serviceAccounts/sa-cloudbuild-deploy@gks-datalake-poc2-dev.iam.gserviceaccount.com `
+  --substitutions=COMMIT_SHA=$(git rev-parse HEAD) .
+```
+
+Optionally, run the same command with `cloudbuild/deploy-crm-loader.yaml` and `cloudbuild/deploy-dbt-runner.yaml`.
+That moves those jobs from hand-set digests to commit-SHA tags.
+
+### Step 8: verify the simulator (plan step 6)
+
+```powershell
+$P = "gks-datalake-poc2-dev"
+gcloud run jobs describe poc-source-simulator --region us-central1 --project $P `
+  --format="value(spec.template.spec.template.spec.containers[0].image)"      # ends in the commit SHA
+gcloud run jobs executions list --job poc-source-simulator --region us-central1 --project $P --limit 3
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="poc-source-simulator" AND severity>=ERROR' `
+  --project $P --freshness=30m --limit 20
+bq query --project_id=$P --use_legacy_sql=false "SELECT COUNT(*) AS n FROM sim_g2_datalake.wheel_event"
+```
+
+**Done when:** the image is the new SHA, two scheduled ticks in a row succeed, there are no ERROR logs, and
+`wheel_event` grows between ticks. Then update the POC A guide (17.0 log, 5.1 status, section 21).
+
+### Step 9: switch the triggers on (plan step 5)
+
+1. Set `cloudbuild_main_trigger_disabled = false` in `terraform/shared/terraform.tfvars`.
+2. Commit and push.
+3. Plan and apply shared. Only the 4 triggers should change.
+4. Run the five filter test commits from step 5.
+
+### If something goes wrong
+
+- **The plan shows an unexpected destroy or replace:** don't apply. Note it here and ask.
+- **The simulator is broken after step 7:** point the job back at the old image:
+  `gcloud run jobs update poc-source-simulator --region us-central1 --project gks-datalake-poc2-dev --image us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator:b2ec315`
+- **A build misbehaves after step 9:** set `cloudbuild_main_trigger_disabled = true` and apply shared.
