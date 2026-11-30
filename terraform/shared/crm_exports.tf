@@ -85,7 +85,7 @@ resource "google_cloud_run_v2_job" "crm_loader" {
         args = ["--bucket", google_storage_bucket.crm_exports.name, "--prefix", "crm", "--project", var.project_id]
 
         resources {
-          limits = { cpu = "1", memory = "512Mi" }
+          limits = { cpu = "1000m", memory = "512Mi" } # the API reports millicores; "1" showed a diff on every plan (B19)
         }
       }
     }
@@ -99,6 +99,7 @@ resource "google_cloud_run_v2_job" "crm_loader" {
     # The image is deployed by cloudbuild/deploy-crm-loader.yaml (gcloud run jobs update), not by Terraform.
     ignore_changes = [
       template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
       client,
       client_version,
     ]

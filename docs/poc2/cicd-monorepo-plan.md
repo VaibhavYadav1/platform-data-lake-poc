@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Implemented on branch `feat/cicd-per-service-deploy`, **not merged, not applied**. Decisions: section 11. Log: section 12. Merge and deploy runbook: section 13. PR plan comments: section 14. |
+| **Status** | Implemented on branch `feat/cicd-per-service-deploy`, triggers switched on in code, **not merged, not applied**. Decisions: section 11. Log: section 12. Merge and deploy runbook: section 13. PR plan comments: section 14. |
 | **Replaces** | The single `poc-main-deploy` trigger and `cloudbuild/main.yaml` (E2). |
 | **Audience** | A developer or an AI agent implementing it step by step. Every step has a "done when". |
 | **Scope** | Sandbox project only (D-22). Moving from direct pushes to `main` to pull requests with a Terraform plan comment (section 14). |
@@ -136,7 +136,7 @@ Found while implementing (2026-11-30):
 | B18 | Med | CRM export files were written in text mode, so on Windows `
 ` became `
 ` and the files no longer matched the size and MD5 in `manifest.json`. The CRM loader checks both, so **an export written on Windows was rejected**. Linux (the cloud tick) was not affected. `test_manifest_has_correct_metadata` failed on Windows only. | `write_export_folder` in `simulator/crm_export.py` | **Fixed:** files written as bytes |
-| B19 | Low | `cpu = "1"` in config vs `"1000m"` from the API, and the container `name` set by gcloud, show as an in-place diff on every job. Cosmetic: the apply is a no-op. | Plans of shared and dev | Optional: write `"1000m"`/`"2000m"` in the job resources |
+| B19 | Low | `cpu = "1"` in config vs `"1000m"` from the API, and the container `name` set by Cloud Run/gcloud, showed as an in-place diff on every job: noise in every PR comment and a pointless update on every auto-apply. | Plans of shared and dev | **Fixed:** `"1000m"`/`"2000m"` in the job resources, container `name` in `ignore_changes`. The crm-loader job no longer appears in the plan |
 
 ---
 
@@ -557,7 +557,10 @@ The tag is the full commit SHA: `git show <sha>` shows the code. Images built be
 | 2026-11-30 | The POC D changes that were committed but not yet applied (10 dataset IAM members in dev, `iamcredentials` audit config in shared) go live with this apply. Owners confirmed they are ready | POC D owners |
 | 2026-11-30 | Simulator fixes B13 and B14 were told to their authors. B17 and B18 were fixed on this branch (no hand-off needed) | Team |
 | 2026-11-30 | **Plan on the pull request, apply on merge** (common industry pattern). Every PR to `main` gets `terraform plan` of shared, dev, int as one PR comment; `poc-infra-apply` applies on merge. Replaces "commit straight to `main`" once `main` is protected (section 14) | Team |
-| 2026-11-30 | The PR comment lists changed resources only; the attribute-level diff stays in the build log, because the repository is public | Team |
+| 2026-11-30 | The PR comment lists changed resources only; the attribute-level diff stays in the build log, because the repository is public. The script checks visibility on every run and adds the full diff only for a private repository | Team |
+| 2026-11-30 | **The repository stays public**: GitHub branch protection is free only for public repositories | Vaibhav |
+| 2026-11-30 | **Triggers switched on in the branch** (`cloudbuild_main_trigger_disabled = false`, `cloudbuild_pr_plan_disabled = false`): created enabled by the first apply. First runs started by hand with `gcloud builds triggers run` (section 13, steps 5–6). `poc-pr-checks` stays off | Team |
+| 2026-11-30 | The PR comment token is optional: without it the PR check still plans and gates and prints the comment in its log | Team |
 
 ## 12. Implementation log
 
@@ -588,32 +591,39 @@ the agent; every GCP command it ran was read-only.
 | 20 | Found and fixed in the new pipeline: copying `terraform/env` to `/tmp` (the trick `pr.yaml` used for int) breaks the relative module and `file()` paths; replaced by one `TF_DATA_DIR` per stack. Also each step creates the results folder itself, and the script prints UTF-8 on any console | Dry run below |
 | 21 | Dry run of the pipeline's own shell steps on this machine against real state (read-only, no comment posted) | shared `1 import, 12 add, 8 change, 1 destroy` (before adding the trigger and secret), dev `10 add, 1 change`, int skipped, gate green, comment rendered as in 14.1 |
 | 22 | Plan of shared with the new trigger and secret | `1 import, 14 add, 9 change, 1 destroy` (+ trigger, + secret, `poc-pr-checks` description) |
+| 23 | Committed `cfa5dbd`. Merged `origin/main` (`0bd62da`, Neha: night-off/morning-on workflows) into the branch; normalized those two YAMLs to LF (line endings only, `git diff --ignore-all-space` empty) | `b86db35`, `dd31642` |
+| 24 | Fixed B19 (cpu as millicores, container `name` ignored) | Plan: crm-loader job gone from the plan; simulator job only `+ G2DL_*` env vars |
+| 25 | Comment script: full diff (```diff, markers moved to column 0) only when GitHub reports the repo private; cut to fit 60,000 characters. Pipeline reads the token with gcloud in its own step, so a missing token no longer fails the build. `cloud-sdk:slim` has no python3, so the token is handed to the Python step through a private workspace file deleted on read | `test_post_plan_comment.py` 11 passed; comment step run in `python:3.12-slim` without token: prints, `NOT POSTED`, exit 0 |
+| 26 | Switched the triggers on in `terraform.tfvars` | Plan: 5 triggers `+ disabled = false` |
+| 27 | A plan of shared failed once: `failed to get database: g2` / `connection refused` on `postgres`. Cause: `poc-ops-db` was being stopped/started (night-off test at 11:36 UTC failed). Re-run with the instance RUNNABLE: OK. Documented in 13 step 3 and 14.5. All schedulers found PAUSED | `gcloud sql instances describe`, `gcloud scheduler jobs list` |
+| 28 | Final read-only plans | shared `1 import, 14 add, 8 change, 1 destroy`; dev `10 add, 1 change, 0 destroy` |
 
 **Read-only plans at the time of commit (as the human user, `-lock=false`):**
 
-- `shared`: **1 import, 14 add, 9 change, 1 destroy** (after row 22; it was 12 add, 8 change before the PR plan trigger).
+- `shared`: **1 import, 14 add, 8 change, 1 destroy** (row 28).
   - Destroy: `google_cloudbuild_trigger.main_deploy` only.
-  - Add: 4 deploy triggers and `poc-pr-terraform-plan` (all disabled), secret `github-pr-comment-token` (empty), 6 deploy SA roles, the simulator dataset grant, `module.audit_sink...iamcredentials[0]`.
-  - Change: `poc-pr-checks` (description), the simulator job (`G2DL_*` env vars, cosmetic cpu/name), the crm-loader job (cosmetic), `sim_g2_datalake`
+  - Add: 4 deploy triggers and `poc-pr-terraform-plan` (all **enabled**), secret `github-pr-comment-token` (empty), 6 deploy SA roles, the simulator dataset grant, `module.audit_sink...iamcredentials[0]`.
+  - Change: `poc-pr-checks` (description), the simulator job (`G2DL_*` env vars), `sim_g2_datalake`
     labels and description, 4 alert policies and the case-event schema (line endings only).
 - `env` (dev): **10 add, 1 change, 0 destroy.**
   - Add: 10 `module.security` dataset IAM members.
-  - Change: `poc-dbt-runner-dev` labels, `deletion_protection` true → false, cosmetic cpu/name.
+  - Change: `poc-dbt-runner-dev` labels, `deletion_protection` true → false.
 
 ## 13. Merge and deploy runbook
 
 Run these from the repo root in PowerShell, as a user with Owner (or equivalent) on `gks-datalake-poc2-dev`. Record
-each step's outcome in section 12 as you go.
+each step's outcome in section 12 as you go. The triggers are **switched on in this branch**
+(`cloudbuild_main_trigger_disabled = false`, `cloudbuild_pr_plan_disabled = false`), so they're created enabled by
+step 3.
 
-### Before merging
+### What happens when the branch is merged
 
-| To-do | State |
-| --- | --- |
-| Agree the deprecation of `poc-main-deploy` with Vaibhav | Done (section 11) |
-| Tell the authors about the simulator fixes (B13, B14) | Done |
-| Fix the always-failing CRM test (B17) | Done on the branch (B18 too) |
-| POC D owners ready for their pending changes to go live | Done |
-| Bring the branch up to date with `main` (step 1 below) | At merge time |
+| Moment | What runs | Why |
+| --- | --- | --- |
+| Step 2: push of the merge to `main` | Only the **old** `poc-main-deploy` (still enabled in GCP). It fails at once: `cloudbuild/main.yaml` no longer exists in that commit. Nothing is built or applied | The new triggers don't exist yet: they are Terraform resources, created only by step 3 |
+| Step 3: `terraform apply` in shared | Creates the 5 new triggers (enabled), deletes `poc-main-deploy`, adds the deploy SA roles, A9's env vars and grant, etc. **Starts no build**: creating a trigger never runs it | |
+| Steps 5–6 | You start each new pipeline once by hand (`gcloud builds triggers run`) | Nothing builds the new images until something runs the triggers |
+| Afterwards | Every push to `main` starts the triggers whose paths it touches; every PR to `main` gets a plan | |
 
 ### Step 1: update the branch
 
@@ -623,7 +633,8 @@ git fetch origin; git merge origin/main          # resolve conflicts, if any
 terraform fmt -check -recursive terraform
 ```
 
-If the merge touched `terraform/`, run both plans again (steps 3–4, `plan` only) and compare them with section 12.
+If the merge touched `terraform/` or `orchestration/*.workflow.yaml`, run both plans (steps 3–4, `plan` only) and
+compare them with the expected counts below.
 
 ### Step 2: merge into main and push
 
@@ -633,101 +644,74 @@ git merge --no-ff feat/cicd-per-service-deploy
 git push origin main
 ```
 
-This push starts the old `poc-main-deploy` one last time, because it's still enabled in GCP until step 3. It fails at
-once, because `cloudbuild/main.yaml` no longer exists in that commit, so nothing is applied. This is expected.
+Expected: one `poc-main-deploy` build that fails immediately (see the table above).
 
 ### Step 3: apply shared
 
+**First check the Cloud SQL instance is running.** Terraform reads the `g2` database and the `postgres` user in it;
+while night-off has the instance stopped, the plan fails with `connection refused` / `failed to get database`.
+
 ```powershell
+gcloud sql instances describe poc-ops-db --project gks-datalake-poc2-dev --format="value(state,settings.activationPolicy)"
+# must be: RUNNABLE  ALWAYS
 cd terraform/shared
-terraform init -backend-config=backend.hcl
+terraform init -reconfigure -backend-config=backend.hcl
 terraform plan -var-file=terraform.tfvars -out=shared.tfplan
 ```
 
-Read the plan. It must match section 12 (`1 to import, 14 to add, 9 to change, 1 to destroy`): the only destroy is `google_cloudbuild_trigger.main_deploy`, and nothing says
-`must be replaced`. If anything else appears, stop. Otherwise:
+Expect **`1 to import, 14 to add, 8 to change, 1 to destroy`**. The only destroy is
+`google_cloudbuild_trigger.main_deploy`; nothing may say `must be replaced`. Anything else: stop. Then:
 
 ```powershell
 terraform apply shared.tfplan
 ```
 
-Apply from this checkout, which has LF line endings thanks to `.gitattributes`. Applying from a checkout made before
-`.gitattributes` existed brings the CRLF false diffs back.
+Apply from this checkout (LF line endings via `.gitattributes`).
 
 ### Step 4: apply env (dev)
 
 ```powershell
 cd ../env
 terraform init -reconfigure -backend-config=dev.backend.hcl
-terraform plan -var-file=dev.tfvars -out=dev.tfplan      # expect 10 add, 1 change, 0 destroy
+terraform plan -var-file=dev.tfvars -out=dev.tfplan      # expect 10 to add, 1 to change, 0 to destroy
 terraform apply dev.tfplan
 cd ../..
 ```
 
-### Step 5: check the deploy account can run Terraform (plan step 1a)
+Then run both plans once more: both should say **No changes**.
 
-**Why:** CD runs `terraform apply` as `sa-cloudbuild-deploy`. Running a plan *as* that account proves it now has every
-permission it needs, before any trigger is switched on. A missing role shows up here as a 403, not as a failed build
-later. This works best after step 3, once the new roles exist.
+### Step 5: prove Cloud Build can run Terraform
 
-**How it works:** Terraform's Google provider, and the GCS backend that holds the state, read the environment variable
-`GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`. When it's set, they ask IAM for a short-lived token for that account and act as
-it. Asking for that token needs the role **Service Account Token Creator** on that one account. Granting it on the
-account, not the project, lets you impersonate only this account.
+Run the real CD pipeline once. Right after steps 3–4 there's nothing left to change, so it's a safe test of the deploy
+account's permissions (it replaces the impersonation check of the earlier plan):
 
 ```powershell
-$P  = "gks-datalake-poc2-dev"
-$SA = "sa-cloudbuild-deploy@$P.iam.gserviceaccount.com"
-$ME = gcloud config get account
-
-# 1. Allow yourself to impersonate the deploy account (needs Owner or Service Account Admin)
-gcloud iam service-accounts add-iam-policy-binding $SA --member="user:$ME" `
-  --role="roles/iam.serviceAccountTokenCreator" --project $P
-# IAM changes can take a minute to apply. If step 2 says getAccessToken denied, wait and retry.
-
-# 2. Plan both stacks as the deploy account (-lock=false: a plan never writes state)
-$env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT = $SA
-cd terraform/shared
-terraform init -reconfigure -backend-config=backend.hcl
-terraform plan -lock=false -var-file=terraform.tfvars 2>&1 | Select-String "Error|403|No changes|Plan:"
-cd ../env
-terraform init -reconfigure -backend-config=dev.backend.hcl
-terraform plan -lock=false -var-file=dev.tfvars 2>&1 | Select-String "Error|403|No changes|Plan:"
-cd ../..
-
-# 3. Stop impersonating and remove the grant (least privilege)
-Remove-Item Env:GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
-gcloud iam service-accounts remove-iam-policy-binding $SA --member="user:$ME" `
-  --role="roles/iam.serviceAccountTokenCreator" --project $P
+gcloud builds triggers run poc-infra-apply --branch=main --project gks-datalake-poc2-dev
+gcloud builds list --project gks-datalake-poc2-dev --limit 3 `
+  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,createTime.date('%H:%M'))"
 ```
 
-**Done when:** both plans finish with no `Error` line, showing only the cosmetic B19 changes or `No changes`. For
-each 403:
-1. Note the permission it names.
-2. Add the narrowest predefined role that contains it to `google_project_iam_member.cloudbuild_deploy` in
-   `cloudbuild_main.tf`.
-3. Apply shared again, as yourself, and repeat this step.
+**Done when** the build is `SUCCESS` and its log shows `No changes` (or `0 added, 0 changed, 0 destroyed`) for shared
+and dev. A `403`: note the permission, add the narrowest role containing it to
+`google_project_iam_member.cloudbuild_deploy` in `cloudbuild_main.tf`, apply shared as yourself, run again.
 
-### Step 6: confirm both stacks are clean
-
-Run `terraform plan` (as yourself) in `shared` and in `env`. Only the cosmetic cpu/name difference on the jobs (B19)
-may remain.
-
-### Step 7: deploy the simulator by hand
-
-The triggers are off, so run the pipeline directly. It runs the tests, builds and pushes the image, points the job at
-it, and runs one tick.
+### Step 6: first deploy of each service
 
 ```powershell
-gcloud builds submit --project gks-datalake-poc2-dev --config cloudbuild/deploy-simulator.yaml `
-  --service-account=projects/gks-datalake-poc2-dev/serviceAccounts/sa-cloudbuild-deploy@gks-datalake-poc2-dev.iam.gserviceaccount.com `
-  --substitutions=COMMIT_SHA=$(git rev-parse HEAD) .
+$P = "gks-datalake-poc2-dev"
+gcloud builds triggers run poc-deploy-simulator  --branch=main --project $P   # test, build, deploy, one smoke tick
+gcloud builds triggers run poc-deploy-crm-loader --branch=main --project $P
+gcloud builds triggers run poc-deploy-dbt-runner --branch=main --project $P   # also publishes dbt docs
+gcloud builds list --project $P --limit 5 --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME)"
 ```
 
-Optionally, run the same command with `cloudbuild/deploy-crm-loader.yaml` and `cloudbuild/deploy-dbt-runner.yaml`.
-That moves those jobs from hand-set digests to commit-SHA tags.
+**Done when** all three are `SUCCESS`, and `gcloud run jobs list --project $P --region us-central1` shows every job's
+image tagged with the merge commit's full SHA.
 
-### Step 8: verify the simulator (plan step 6)
+### Step 7: verify the simulator
+
+All schedulers were found **paused** on 2026-11-30 (night-off testing). Resume the tick if the team agrees:
+`gcloud scheduler jobs resume poc-simulator-tick --location us-central1 --project gks-datalake-poc2-dev`.
 
 ```powershell
 $P = "gks-datalake-poc2-dev"
@@ -739,26 +723,24 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 bq query --project_id=$P --use_legacy_sql=false "SELECT COUNT(*) AS n FROM sim_g2_datalake.wheel_event"
 ```
 
-**Done when:** the image is the new SHA, two scheduled ticks in a row succeed, there are no ERROR logs, and
-`wheel_event` grows between ticks. Then update the POC A guide (17.0 log, 5.1 status, section 21).
+**Done when** the image is the new SHA, two ticks in a row succeed, there are no ERROR logs, and `wheel_event` grows
+between ticks. Then update the POC A guide (17.0 log, 5.1 status, section 21).
 
-### Step 9: switch the triggers on (plan step 5)
+### Step 8: PR plan comments
 
-1. Set `cloudbuild_main_trigger_disabled = false` in `terraform/shared/terraform.tfvars`.
-2. Commit and push.
-3. Plan and apply shared. Only the 4 triggers should change.
-4. Run the five filter test commits from step 5.
+Section 14.3: token, test PR, branch protection.
 
 ### If something goes wrong
 
-- **The plan shows an unexpected destroy or replace:** don't apply. Note it here and ask.
-- **The simulator is broken after step 7:** point the job back at the old image:
-  `gcloud run jobs update poc-source-simulator --region us-central1 --project gks-datalake-poc2-dev --image us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator:b2ec315`
-- **A build misbehaves after step 9:** set `cloudbuild_main_trigger_disabled = true` and apply shared.
+- **A plan shows an unexpected destroy or replace:** don't apply. Note it here and ask.
+- **The simulator is broken after step 6:** `gcloud run jobs update poc-source-simulator --region us-central1 --project gks-datalake-poc2-dev --image us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator:b2ec315`
+- **A deploy trigger misbehaves:** set `cloudbuild_main_trigger_disabled = true`, apply shared (or disable the trigger
+  in the console for an immediate stop).
 
 ## 14. Terraform plan as a pull request comment
 
 **Decision (2026-11-30):** the team moves to the common industry pattern: **plan on the pull request, apply on merge.**
+The repository stays **public**: GitHub's branch protection is free only for public repositories (decided by Vaibhav).
 
 ```
 branch ──► pull request to main ──► poc-pr-terraform-plan (as sa-cloudbuild, read-only)
@@ -772,40 +754,43 @@ merge ──► push to main ──► poc-infra-apply (as sa-cloudbuild-deploy)
 
 | Piece | File | What it does |
 | --- | --- | --- |
-| Trigger `poc-pr-terraform-plan` | [cloudbuild_triggers.tf](../../terraform/shared/cloudbuild_triggers.tf) | Pull requests to `main`, **every** PR (no `included_files`: a required check must always report, or GitHub waits for it forever). Runs as `sa-cloudbuild`. Switch: `cloudbuild_pr_plan_disabled` |
-| Pipeline | [pr-terraform-plan.yaml](../../cloudbuild/pr-terraform-plan.yaml) | `fmt` → `plan-shared`, `plan-dev`, `plan-int` in parallel (`-lock=false`, own `TF_DATA_DIR` each) → `comment` → `gate` |
+| Trigger `poc-pr-terraform-plan` | [cloudbuild_triggers.tf](../../terraform/shared/cloudbuild_triggers.tf) | Pull requests to `main`, **every** PR (no `included_files`: a required check must always report, or GitHub waits for it forever). Runs as `sa-cloudbuild` (read-only). Switch: `cloudbuild_pr_plan_disabled` |
+| Pipeline | [pr-terraform-plan.yaml](../../cloudbuild/pr-terraform-plan.yaml) | `fmt` → `plan-shared`, `plan-dev`, `plan-int` in parallel (`-lock=false`, own `TF_DATA_DIR` each) → `token` → `comment` → `gate` |
 | Comment script | [post_plan_comment.py](../../scripts/ci/post_plan_comment.py), tests in `test_post_plan_comment.py` | Builds the comment and creates it, or edits this check's earlier comment (found by a hidden marker) |
-| Secret `github-pr-comment-token` | `cloudbuild_triggers.tf` | Created **empty** by Terraform; the token is added by hand (14.3), so it is never in code or state |
-| `pr.yaml` | [pr.yaml](../../cloudbuild/pr.yaml) | Terraform steps removed (now in the pipeline above); keeps pytest, rule checks, dbt CI |
+| Secret `github-pr-comment-token` | `cloudbuild_triggers.tf` | Created **empty** by Terraform; the token is added by hand (14.3), so it is never in code or state. **Optional**: without a version, the build still plans and gates, and prints the comment in its log |
+| `pr.yaml` | [pr.yaml](../../cloudbuild/pr.yaml) | Terraform steps removed (now in the pipeline above); keeps pytest, rule checks, dbt CI. Trigger `poc-pr-checks` stays off (its dbt step last failed on 26 Nov) |
 
-**What the comment shows:** a table per stack (✅ no changes, 📝 changes, ⚠️ destroys or replaces, ❌ failed, ➖ skipped), a
-warning listing every resource that would be destroyed or replaced, and per stack the list of resources that change
-(`... will be created / updated in-place / destroyed`). The attribute-level diff is **not** in the comment, only in the
-build log (linked), because the repository is **public** and the log needs access to the GCP project. Terraform prints
-secrets as `(sensitive value)` either way.
+**What the comment shows:** a table per stack (✅ no changes, 📝 changes, ⚠️ destroys or replaces, ❌ failed, ➖ skipped),
+a warning listing every resource that would be destroyed or replaced, and per stack the list of resources that change
+(`... will be created / updated in-place / destroyed`).
+
+**Public repository, so no attribute diff in the comment.** The script asks GitHub for the repository's visibility on
+every run. Public (today): the comment has the resource list only; the attribute-level diff is in the linked build
+log, which needs access to the GCP project (reviewers need `roles/cloudbuild.builds.viewer` and
+`roles/logging.viewer`). Private (if that ever changes): the full diff is added, collapsed, cut to fit GitHub's 65,536
+character limit. Secret values never appear either way (`(sensitive value)`).
 
 **When the check is red:** `terraform fmt` is off, or a plan failed (error text in the comment). A plan **with changes**
 is green: changes are what a PR is for; the reviewer judges them.
 
-**When the comment is missing but the check is green/red:** the token is missing, wrong or expired. The build log
-prints `NOT POSTED: GitHub API <code>` and the full comment text; the check result does not depend on the comment.
+**When the comment is missing:** no token yet, or it's wrong or expired. The build log prints `NOT POSTED: ...` and the
+whole comment; the check result doesn't depend on the comment.
 
-### 14.2 Security notes
+### 14.2 Security notes (public repository)
 
-- **Public repository, fork PRs:** the triggers use `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`. A PR from someone
-  without write access does not build until a collaborator comments `/gcbrun`. **Read that PR's changes to
-  `cloudbuild/`, `scripts/` and `terraform/` before commenting**: the build runs the PR's own pipeline file, with the
-  GitHub token and `sa-cloudbuild`, which can read secret values.
-- The token can only comment on pull requests of this one repository (14.3), and expires.
+- **Pull requests from forks:** the triggers use `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`. A PR from someone
+  without write access doesn't build until a collaborator comments `/gcbrun`. **Read that PR's changes to
+  `cloudbuild/`, `scripts/` and `terraform/` before commenting**: the build runs the PR's own pipeline file, as
+  `sa-cloudbuild`, which can read secret values (including the GitHub token and the database passwords).
+- The token can only comment on pull requests of this one repository (14.3), and it expires.
 - `sa-cloudbuild` stays read-only: it plans, never applies.
+- Everything in the repository is world-readable: never commit secrets, tokens or plan files (`plan.out` and
+  `*.tfplan` are in `.gitignore`).
 
-### 14.3 Rollout (in order; record each in section 12)
+### 14.3 Rollout (after section 13; record each in section 12)
 
-**1. Merge this branch and apply** (section 13, steps 1–4). That creates the empty secret and the trigger, disabled.
-Expected plan of `shared`: `1 to import, 14 to add, 9 to change, 1 to destroy`.
-
-**2. Create the GitHub token.** Done by **Vaibhav (repository owner)**: a fine-grained token can only be given access
-to repositories its creator owns (or an organisation's).
+**1. Create the GitHub token** (Vaibhav, as repository owner: a fine-grained token can only be given access to
+repositories its creator owns).
 
 GitHub → profile picture → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** →
 Generate new token:
@@ -813,17 +798,23 @@ Generate new token:
 | Field | Value |
 | --- | --- |
 | Token name | `poc-pr-terraform-plan` |
-| Expiration | 90 days (put the date in section 12; renew before it, step 2 + 3 again) |
+| Expiration | 90 days (write the date in section 12; renew before it: steps 1 and 2 again) |
 | Resource owner | `VaibhavYadav1` |
-| Repository access | Only select repositories → `platform-data-lake-poc` |
-| Repository permissions | **Pull requests: Read and write** (Metadata: Read is added automatically). Nothing else |
+| Repository access | **Only select repositories** → `platform-data-lake-poc` |
+| Repository permissions | **Pull requests: Read and write**. Metadata: Read is added automatically (the script uses it to check visibility). Nothing else |
+| Account permissions | none |
 
-Comments will appear under the token owner's name. For a neutral name, create the token on a separate "bot" GitHub
-account with write access instead (it then needs a classic token, scope `public_repo`, because the repository is
-personal, not an organisation's).
+Comments appear under Vaibhav's name. For a neutral name, use a separate "bot" GitHub account with write access to the
+repo instead; it then needs a **classic** token with scope `public_repo` (fine-grained tokens don't cover another
+user's personal repository).
 
-**3. Put the token into Secret Manager** (anyone with Secret Manager admin on the project). `Read-Host -AsSecureString`
-keeps it off the screen and out of the shell history:
+If the build log ever says `NOT POSTED: GitHub API 403`, add **Issues: Read and write** to the token (GitHub accepts
+either permission for PR comments, depending on the endpoint).
+
+The token is only ever typed into Secret Manager (step 2). Don't paste it into chat, email, an issue or a file.
+
+**2. Put the token into Secret Manager** (anyone with Secret Manager admin on the project).
+`Read-Host -AsSecureString` keeps it off the screen and out of the shell history:
 
 ```powershell
 $s = Read-Host "GitHub token" -AsSecureString
@@ -833,57 +824,57 @@ Remove-Variable s
 gcloud secrets versions list github-pr-comment-token --project gks-datalake-poc2-dev   # one ENABLED version
 ```
 
-(The script strips the newline PowerShell adds.) To rotate: add a new version the same way; builds read `latest`.
-Then disable the old one: `gcloud secrets versions disable <n> --secret github-pr-comment-token`.
+(The script strips the newline PowerShell adds.) Rotate: add a new version the same way (builds read `latest`), then
+`gcloud secrets versions disable <n> --secret github-pr-comment-token --project gks-datalake-poc2-dev`.
 
-**4. Switch the trigger on.** In `terraform/shared/terraform.tfvars` set `cloudbuild_pr_plan_disabled = false`.
-Commit, push, then plan and apply shared **by hand** (only `google_cloudbuild_trigger.pr_terraform_plan` changes).
-
-**5. Test it with a throwaway PR.**
+**3. Test with a throwaway PR.**
 
 ```powershell
+git switch main; git pull --ff-only
 git switch -c test/pr-plan-comment
-# change one comment line in any file, e.g. docs/poc2/cicd-monorepo-plan.md
+# change one comment line in any file
 git commit -am "test: PR plan comment"; git push -u origin test/pr-plan-comment
 ```
 
-Open the PR on GitHub. Within ~3 minutes expect: a check named `poc-pr-terraform-plan (gks-datalake-poc2-dev)`, and a
-comment "Terraform plan for `<sha>`" with ✅ No changes for shared and dev. Push a second commit: the **same** comment
-updates (no second comment). Then close the PR without merging and delete the branch.
+Open the PR on GitHub. Within ~3 minutes expect a check `poc-pr-terraform-plan (gks-datalake-poc2-dev)` and a comment
+"Terraform plan for `<sha>`" with ✅ No changes for shared and dev. Push a second commit: the **same** comment updates.
+Close the PR without merging and delete the branch.
 
-If no build starts: the Cloud Build GitHub app must have access to the repository (GitHub → Settings → Applications
-→ Google Cloud Build → Configure), and the trigger must show `disabled: false`
+No build at all: check the Cloud Build GitHub app has access to the repository (GitHub → Settings → Applications →
+Google Cloud Build → Configure) and that the trigger is enabled
 (`gcloud builds triggers describe poc-pr-terraform-plan --project gks-datalake-poc2-dev`).
 
-**6. Protect `main`** (Vaibhav, GitHub → repository Settings → Branches → Add branch protection rule, pattern `main`;
-the check is only offered once it has run, so after step 5):
+**4. Protect `main`** (Vaibhav: repository Settings → Branches → Add branch protection rule, pattern `main`; the check
+is only offered once it has run, so after step 3):
 
 | Setting | Value | Why |
 | --- | --- | --- |
 | Require a pull request before merging | on, 1 approval | the plan is read by someone other than the author |
 | Require status checks to pass | on, select `poc-pr-terraform-plan (gks-datalake-poc2-dev)` | no merge with a failed plan |
 | Require branches to be up to date before merging | on | the plan in the comment is then the plan of what `main` becomes |
-| Allow bypass / Do not allow bypassing | your choice; for a POC, allowing admins to bypass is a sensible escape hatch | |
-
-**7. Switch on apply-on-merge:** section 13, step 9 (`cloudbuild_main_trigger_disabled = false`). Until then, whoever
-merges a Terraform change applies it by hand (section 13, steps 3–4) right after merging.
+| Allow bypass | your choice; for a POC, letting admins bypass is a sensible escape hatch | |
 
 ### 14.4 Day-to-day workflow
 
 1. `git switch -c <topic>`, change code, push the branch, open a PR to `main`.
 2. Wait for the comment. Read it: is every listed resource expected? Any ⚠️ destroy/replace must be explained in the PR.
-3. Reviewer approves (code **and** plan). If `main` moved, update the branch (GitHub "Update branch"): the plan
-   re-runs and the comment updates.
+   For the attribute-level diff, open the build log link.
+3. Reviewer approves (code **and** plan). If `main` moved, update the branch (GitHub "Update branch"): the plan re-runs
+   and the comment updates.
 4. Merge. `poc-infra-apply` applies; service triggers deploy what changed. Check the builds in Cloud Build history.
-5. A change that needs infrastructure **and** code (e.g. a new env var plus the code reading it): both apply/deploy in
-   parallel on merge. Make the code tolerate the missing setting, or merge the Terraform PR first and the code PR second.
+5. A change that needs infrastructure **and** code (e.g. a new env var plus the code reading it): both run in parallel
+   on merge. Make the code tolerate the missing setting, or merge the Terraform PR first and the code PR second.
 
 ### 14.5 Limits to know
 
+- **Cloud SQL must be running.** The plan reads the `g2` database and `postgres` user inside `poc-ops-db`. While
+  night-off has the instance stopped (evenings, weekends), PR plans and `poc-infra-apply` fail with
+  `connection refused` / `failed to get database`. Re-run after morning-on (`/gcbrun` on the PR, or
+  `gcloud builds triggers run poc-infra-apply --branch=main`). A permanent fix would be to stop Terraform reading
+  inside the database (for example, managing that database and user outside this stack); not done yet.
 - **The plan in the comment is not the exact plan that is applied.** `poc-infra-apply` plans again at merge time. With
-  "up to date before merging" they normally match; a manual change in GCP between the two (or someone applying by
-  hand) can still make them differ. The apply build log shows what was really done.
-- `-lock=false`: a PR plan run during someone's apply may show a half-applied state. Re-run the check
-  (`/gcbrun` comment, or push again) after the apply.
-- One shared state per stack: two PRs that both change Terraform each show their own plan against today's GCP; after
-  the first merges, the second must update its branch to see a correct plan (step 3 of 14.4).
+  "up to date before merging" they normally match; a manual change in GCP in between can still make them differ. The
+  apply build log shows what was really done.
+- `-lock=false`: a PR plan run during someone's apply may show a half-applied state. Re-run the check afterwards.
+- Two PRs that both change Terraform each show their own plan against today's GCP; after the first merges, the second
+  must update its branch to see a correct plan.

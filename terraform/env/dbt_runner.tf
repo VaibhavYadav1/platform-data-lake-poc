@@ -30,7 +30,7 @@ resource "google_cloud_run_v2_job" "dbt_runner" {
         image = "${var.region}-docker.pkg.dev/${var.project_id}/poc/dbt-runner:${var.image_tag}"
 
         resources {
-          limits = { cpu = "2", memory = "2Gi" }
+          limits = { cpu = "2000m", memory = "2Gi" } # the API reports millicores; "2" showed a diff on every plan (B19)
         }
 
         dynamic "env" {
@@ -56,6 +56,7 @@ resource "google_cloud_run_v2_job" "dbt_runner" {
     # The image is deployed by cloudbuild/deploy-dbt-runner.yaml (gcloud run jobs update), not by Terraform.
     ignore_changes = [
       template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
       client,
       client_version,
     ]

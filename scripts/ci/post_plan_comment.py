@@ -5,15 +5,17 @@ The build writes, per stack (shared, dev, int), into --plans-dir:
     <stack>.txt   `terraform show -no-color` of the plan (when rc is 0)
     <stack>.log   init and plan output (read when rc is not 0, for the error)
 
-The comment holds a summary table and, per stack, only the list of resources that would change. The full plan stays
-in the build log: the repository is public, and the log is readable only with access to the GCP project.
+The comment holds a summary table, a warning for anything destroyed or replaced, the list of changed resources per
+stack and, **only when the repository is private**, the full attribute-level diff per stack (collapsed). The script
+asks GitHub for the repository's visibility on every run, so a repository made public again never gets diffs posted.
 Secret values never appear either way: Terraform prints them as (sensitive value).
 
 One comment per pull request: it is found by MARKER and edited on every new push, so the PR shows the plan of its
 latest commit instead of a pile of old ones.
 
-Needs GITHUB_TOKEN in the environment (fine-grained token, this repository only, "Pull requests: Read and write").
-Standard library only, so the build step needs no pip install.
+Needs GITHUB_TOKEN in the environment: a fine-grained token for this repository only, with "Pull requests: Read and
+write" (to comment) and "Metadata: Read" (always included; used for the visibility check). Without a token the comment
+is printed to the build log and not posted. Standard library only, so the build step needs no pip install.
 """
 
 from __future__ import annotations
@@ -31,27 +33,29 @@ MARKER = "<!-- poc-terraform-plan -->"
 STACKS = ("shared", "dev", "int")
 MAX_LIST_LINES = 60       # resource lines shown per stack; the rest is counted, not listed
 MAX_ERROR_CHARS = 3000    # tail of a failed init/plan shown in the comment
+MAX_BODY_CHARS = 60000    # GitHub refuses comments over 65536 characters; diffs are cut to fit
 API = "https://api.github.com"
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_DIFF_LINE = re.compile(r"^(\s*)(-/\+|\+/-|[+\-~]|<=)(\s.*)?$")
 
 
 def read_stack(plans_dir: Path, stack: str) -> dict:
-    """Result of one stack: status (ok, skip, error), summary line, changed resources, error text."""
+    """Result of one stack: status (ok, skip, error), summary line, changed resources, diff, error text."""
+    base = {"stack": stack, "resources": [], "diff": "", "error": ""}
     rc_file = plans_dir / f"{stack}.rc"
     if not rc_file.exists():
-        return {"stack": stack, "status": "missing", "summary": "not run", "resources": [], "error": ""}
+        return {**base, "status": "missing", "summary": "not run"}
     rc = rc_file.read_text().strip()
     if rc == "skip":
-        return {"stack": stack, "status": "skip", "summary": "skipped (stack not set up yet)", "resources": [], "error": ""}
+        return {**base, "status": "skip", "summary": "skipped (stack not set up yet)"}
     if rc != "0":
         log = plans_dir / f"{stack}.log"
         text = _ANSI.sub("", log.read_text(errors="replace")) if log.exists() else "(no log)"
-        return {"stack": stack, "status": "error", "summary": f"plan failed (exit {rc})", "resources": [],
-                "error": text[-MAX_ERROR_CHARS:]}
+        return {**base, "status": "error", "summary": f"plan failed (exit {rc})", "error": text[-MAX_ERROR_CHARS:]}
     plan = _ANSI.sub("", (plans_dir / f"{stack}.txt").read_text(errors="replace"))
-    return {"stack": stack, "status": "ok", "summary": summary_line(plan), "resources": changed_resources(plan),
-            "error": ""}
+    return {**base, "status": "ok", "summary": summary_line(plan), "resources": changed_resources(plan),
+            "diff": plan_diff(plan)}
 
 
 def summary_line(plan: str) -> str:
@@ -73,6 +77,31 @@ def changed_resources(plan: str) -> list[str]:
     return out
 
 
+def plan_diff(plan: str) -> str:
+    """The resource changes of a plan, rewritten so a ```diff block colours them.
+
+    Terraform indents its markers ("  + name = ..."); GitHub only colours a line whose FIRST character is the marker.
+    So the marker moves to column 0: + stays +, - stays -, ~ (update) and -/+ (replace) become ! (highlighted).
+    Only the part between the "following actions" header and the "Plan:" line is kept.
+    """
+    lines = plan.splitlines()
+    start = next((i + 1 for i, l in enumerate(lines) if "will perform the following actions" in l), None)
+    if start is None:
+        return ""
+    out = []
+    for line in lines[start:]:
+        if line.startswith("Plan:"):
+            break
+        m = _DIFF_LINE.match(line)
+        if m:
+            indent, marker, rest = m.group(1), m.group(2), m.group(3) or ""
+            sign = {"+": "+", "-": "-"}.get(marker, "!")
+            out.append(f"{sign}{indent}{marker}{rest}")
+        else:
+            out.append(f" {line}")
+    return "\n".join(out).strip("\n")
+
+
 def icon(result: dict) -> str:
     if result["status"] == "error":
         return "❌"
@@ -83,7 +112,15 @@ def icon(result: dict) -> str:
     return "✅" if result["summary"].startswith("No changes") else "📝"
 
 
-def build_body(results: list[dict], commit: str, build_url: str, fmt_ok: bool) -> str:
+def _cut(text: str, limit: int) -> str:
+    """Cut at a line boundary to at most limit characters, saying so."""
+    if len(text) <= limit:
+        return text
+    kept = text[: max(0, limit - 120)].rsplit("\n", 1)[0]
+    return kept + "\n  ... cut to fit the comment: the full plan is in the build log"
+
+
+def build_body(results: list[dict], commit: str, build_url: str, fmt_ok: bool, full_diff: bool = False) -> str:
     lines = [
         MARKER,
         f"### Terraform plan for `{commit}`",
@@ -117,11 +154,22 @@ def build_body(results: list[dict], commit: str, build_url: str, fmt_ok: bool) -
             lines += [f"<details open><summary><code>{r['stack']}</code>: error</summary>", "", "```",
                       r["error"].rstrip(), "```", "", "</details>", ""]
 
-    lines += [
-        f"Full plan (attribute-level diff): [build log]({build_url}) (needs access to the GCP project).",
+    footer = [
+        (f"Full plan also in the [build log]({build_url})." if full_diff else
+         f"Full plan (attribute-level diff): [build log]({build_url}) (needs access to the GCP project). "
+         "Diffs are added to this comment only while the repository is private."),
         "On merge, `poc-infra-apply` plans again from `main` and applies, so keep this branch up to date with `main`.",
     ]
-    return "\n".join(lines)
+
+    with_diff = [r for r in results if full_diff and r["status"] == "ok" and r["diff"]]
+    if with_diff:
+        room = MAX_BODY_CHARS - len("\n".join(lines + footer)) - 200 * len(with_diff)
+        each = max(0, room // len(with_diff))
+        for r in with_diff:
+            lines += [f"<details><summary><code>{r['stack']}</code>: full diff</summary>", "", "```diff",
+                      _cut(r["diff"], each), "```", "", "</details>", ""]
+
+    return "\n".join(lines + footer)
 
 
 def github(method: str, url: str, token: str, payload: dict | None = None):
@@ -133,6 +181,14 @@ def github(method: str, url: str, token: str, payload: dict | None = None):
     })
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read() or b"null")
+
+
+def repo_is_private(repo: str, token: str, call=github) -> bool:
+    """True only when GitHub says so. Any doubt (error, missing field) counts as public: no diffs are posted."""
+    try:
+        return (call("GET", f"{API}/repos/{repo}", token) or {}).get("private") is True
+    except (urllib.error.URLError, ValueError):
+        return False
 
 
 def upsert_comment(repo: str, pr: str, body: str, token: str, call=github) -> str:
@@ -151,7 +207,7 @@ def upsert_comment(repo: str, pr: str, body: str, token: str, call=github) -> st
     return "created"
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, call=github) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--plans-dir", type=Path, required=True)
     p.add_argument("--repo", required=True, help="owner/name")
@@ -164,18 +220,23 @@ def main(argv: list[str] | None = None) -> int:
 
     results = [read_stack(args.plans_dir, s) for s in STACKS]
     fmt_ok = (args.plans_dir / "fmt.rc").exists() and (args.plans_dir / "fmt.rc").read_text().strip() == "0"
-    body = build_body(results, args.commit, args.build_url, fmt_ok)
-    print(body)  # also in the build log
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token or args.pr in ("", "0"):
-        print("\nNOT POSTED: no GITHUB_TOKEN or no pull request number (a run by hand). The plan is above.")
+        print(build_body(results, args.commit, args.build_url, fmt_ok))
+        print("\nNOT POSTED: no GitHub token (secret github-pr-comment-token has no version yet) or no pull request "
+              "number (a run by hand). The plan is above.")
         return 0
+
+    private = repo_is_private(args.repo, token, call)
+    body = build_body(results, args.commit, args.build_url, fmt_ok, full_diff=private)
+    print(body)  # also in the build log
+    print(f"\nRepository private: {private} -> full diff in the comment: {private}")
     try:
-        print(f"\nPR comment {upsert_comment(args.repo, args.pr, body, token)} on {args.repo}#{args.pr}")
+        print(f"PR comment {upsert_comment(args.repo, args.pr, body, token, call)} on {args.repo}#{args.pr}")
     except urllib.error.HTTPError as e:
         # A broken token must not hide a good or bad plan: the gate step decides pass/fail, not the comment
-        print(f"\nNOT POSTED: GitHub API {e.code} {e.reason}. Check the token in secret github-pr-comment-token "
+        print(f"NOT POSTED: GitHub API {e.code} {e.reason}. Check the token in secret github-pr-comment-token "
               "(fine-grained, this repo, Pull requests: Read and write) and that it has not expired.")
     return 0
 

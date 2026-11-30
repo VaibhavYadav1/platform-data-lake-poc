@@ -92,3 +92,80 @@ def test_main_without_token_prints_and_passes(tmp_path, monkeypatch, capsys):
     rc = ppc.main(["--plans-dir", str(tmp_path), "--repo", "o/r", "--pr", "5", "--commit", "c", "--build-url", "u"])
     assert rc == 0
     assert "NOT POSTED" in capsys.readouterr().out
+
+
+FULL_PLAN = """Terraform will perform the following actions:
+
+  # google_cloud_run_v2_job.simulator will be updated in-place
+  ~ resource "google_cloud_run_v2_job" "simulator" {
+      ~ template {
+          + env {
+              + name  = "G2DL_DATASET"
+            }
+        }
+    }
+
+  # google_cloudbuild_trigger.main_deploy will be destroyed
+  - resource "google_cloudbuild_trigger" "main_deploy" {
+    }
+
+Plan: 0 to add, 1 to change, 1 to destroy.
+"""
+
+
+def test_plan_diff_moves_markers_to_column_0():
+    d = ppc.plan_diff(FULL_PLAN)
+    assert '!  ~ resource "google_cloud_run_v2_job" "simulator" {' in d
+    assert '+          + env {' in d
+    assert '-  - resource "google_cloudbuild_trigger" "main_deploy" {' in d
+    assert "Plan:" not in d and "will perform" not in d
+
+
+def _results(tmp_path):
+    write(tmp_path, "shared", "0", FULL_PLAN)
+    return [ppc.read_stack(tmp_path, "shared")]
+
+
+def test_diff_only_when_private(tmp_path):
+    results = _results(tmp_path)
+    public = ppc.build_body(results, "c", "u", fmt_ok=True, full_diff=False)
+    private = ppc.build_body(results, "c", "u", fmt_ok=True, full_diff=True)
+    assert "```diff" not in public and "only while the repository is private" in public
+    assert "```diff" in private and "G2DL_DATASET" in private
+
+
+def test_huge_diff_is_cut_to_fit_github(tmp_path):
+    huge = FULL_PLAN.replace('              + name  = "G2DL_DATASET"\n',
+                             "".join(f'              + name{i} = "x"\n' for i in range(20000)))
+    write(tmp_path, "shared", "0", huge)
+    body = ppc.build_body([ppc.read_stack(tmp_path, "shared")], "c", "u", fmt_ok=True, full_diff=True)
+    assert len(body) <= ppc.MAX_BODY_CHARS
+    assert "cut to fit the comment" in body
+
+
+def test_visibility_check_defaults_to_public():
+    assert ppc.repo_is_private("o/r", "t", call=lambda *a, **k: {"private": True}) is True
+    assert ppc.repo_is_private("o/r", "t", call=lambda *a, **k: {"private": False}) is False
+    assert ppc.repo_is_private("o/r", "t", call=lambda *a, **k: {}) is False
+
+    def boom(*a, **k):
+        raise ppc.urllib.error.URLError("down")
+    assert ppc.repo_is_private("o/r", "t", call=boom) is False
+
+
+def test_main_posts_diff_for_private_repo(tmp_path, monkeypatch):
+    write(tmp_path, "shared", "0", FULL_PLAN)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    posted = {}
+
+    def fake(method, url, token, payload=None):
+        if url.endswith("/repos/o/r"):
+            return {"private": True}
+        if method == "GET":
+            return []
+        posted["body"] = payload["body"]
+        return {}
+
+    rc = ppc.main(["--plans-dir", str(tmp_path), "--repo", "o/r", "--pr", "5", "--commit", "c", "--build-url", "u"],
+                  call=fake)
+    assert rc == 0 and "```diff" in posted["body"]

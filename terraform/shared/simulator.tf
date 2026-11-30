@@ -107,7 +107,7 @@ resource "google_cloud_run_v2_job" "simulator" {
         args  = ["tick"]
 
         resources {
-          limits = { cpu = "1", memory = "512Mi" }
+          limits = { cpu = "1000m", memory = "512Mi" } # the API reports millicores; "1" showed a diff on every plan (B19)
         }
 
         volume_mounts {
@@ -160,6 +160,7 @@ resource "google_cloud_run_v2_job" "simulator" {
     # client/client_version are written by gcloud on update; ignoring them avoids a diff after every deploy.
     ignore_changes = [
       template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
       client,
       client_version,
     ]
