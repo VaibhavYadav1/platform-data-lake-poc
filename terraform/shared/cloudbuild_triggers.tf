@@ -17,6 +17,12 @@ variable "github_repo" {
   default     = "platform-data-lake-poc"
 }
 
+variable "cloudbuild_main_trigger_disabled" {
+  description = "Disable only the poc-main-deploy trigger (build images and terraform apply on every merge to main). False: a merge to main deploys."
+  type        = bool
+  default     = true
+}
+
 variable "cloudbuild_triggers_disabled" {
   description = "Disable both Cloud Build triggers (poc-pr-checks and poc-main-deploy). True: neither pull requests nor merges start a build. Set to false to turn CI and CD back on."
   type        = bool
