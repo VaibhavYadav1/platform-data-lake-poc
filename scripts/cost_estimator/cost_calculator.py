@@ -38,6 +38,8 @@ class Component:
     calculation: list = field(default_factory=list)    # human-readable steps with the numbers
     notes: list = field(default_factory=list)          # how the figure was reached
     warnings: list = field(default_factory=list)       # something about THIS input needs attention
+    gross_cost: float | None = None                    # before any free-tier deduction (on-demand queries)
+    free_tier_deduction: float = 0.0                   # what the free tier took off gross_cost (zero when it is disabled or not reached)
 
     @property
     def annual_cost(self) -> float | None:
@@ -99,14 +101,23 @@ def estimate_on_demand(book: PriceBook, q: QueryInput) -> Component:
     floor = MIN_BYTES_BILLED_PER_QUERY * q.tables_per_query
     billed_per_query = max(math.ceil(q.avg_bytes_per_query / MIB) * MIB, floor)
     monthly_bytes = q.queries_per_month * billed_per_query
+    if q.monthly_billed_bytes is not None:
+        # Measured bytes billed (already rounded per query by BigQuery, minimums included): use them as they are
+        monthly_bytes = q.monthly_billed_bytes
+        billed_per_query = monthly_bytes / q.queries_per_month if q.queries_per_month else 0.0
     tib = price.to_unit(monthly_bytes)
-    free = max(0.0, min(tib, price.free_quantity - q.free_tib_already_used))
-    cost = price.tier_cost(tib, q.free_tib_already_used)
-    c = Component("on_demand", "On-Demand Query Processing", True, cost, rate_keys=["analysis"])
+    gross = price.tier_cost(tib, price.free_quantity)      # every byte after the allowance: what the usage costs with no free tier
+    if q.apply_free_tier:
+        free = max(0.0, min(tib, price.free_quantity - q.free_tib_already_used))
+        cost = price.tier_cost(tib, q.free_tib_already_used)
+    else:      # explicit option: the allowance is assumed to be used up before the period, so nothing is deducted and no earlier use is applied
+        free, cost = 0.0, gross
+    c = Component("on_demand", "On-Demand Query Processing", True, cost, rate_keys=["analysis"], gross_cost=gross, free_tier_deduction=max(0.0, gross - cost))
     c.consumption = [("Queries per month", "%s (%s)" % (n(q.queries_per_month, 0), q.basis_text)), ("Average data per query", "%s (= %s MiB)" % (q.avg_text, n(q.avg_bytes_per_query / MIB, 3))),
                      ("Billed per query", "%s MiB" % n(billed_per_query / MIB, 3)), ("Billed volume per month", "%s TiB" % n(tib, 6))]
     c.calculation = ["%s queries x %s MiB billed per query (at least %s MiB: 10 MiB x %d table(s)) = %s TiB a month" % (n(q.queries_per_month, 0), n(billed_per_query / MIB, 3), n(floor / MIB, 0), q.tables_per_query, n(tib, 6)),
-                     "free tier %s TiB per month, %s already used elsewhere on the billing account, %s applied" % (n(price.free_quantity, 2), n(q.free_tib_already_used, 2), n(free, 6)),
+                     ("free tier %s TiB per month, %s already used elsewhere on the billing account, %s applied" % (n(price.free_quantity, 2), n(q.free_tib_already_used, 2), n(free, 6))) if q.apply_free_tier
+                     else "free tier DISABLED: the %s TiB monthly allowance is assumed already exhausted, so none is deducted" % n(price.free_quantity, 2),
                      "(%s - %s) TiB x %s %s per TiB = %s %s" % (n(tib, 6), n(free, 6), price.list_unit_price, price.currency, n(cost, 4), price.currency)]
     c.consumption.insert(2, ("Tables referenced per query", str(q.tables_per_query)))
     c.notes = ["every query is assumed to process the average amount; skewed workloads cost more because of the minimums and rounding",

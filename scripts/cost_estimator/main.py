@@ -7,6 +7,7 @@ It does not read existing jobs, usage or billing, and it creates, changes and de
       --queries-per-day 200 --operating-days 22 --query-size 50 --query-unit GB
   python scripts/cost_estimator/main.py estimate --config scripts/cost_estimator/example_usage.json --out-dir cost_report
   python scripts/cost_estimator/main.py prices --region us-central1
+  python scripts/cost_estimator/main.py forecast --from-actual --days 12 --scenario baseline          (actual usage, read-only)
 
 Credentials (never in source or arguments): set GCP_BILLING_API_KEY to an API key for the Cloud Billing API, or sign in with
 'gcloud auth application-default login' (optionally set GCP_QUOTA_PROJECT).
@@ -16,11 +17,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import forecast as fc  # noqa: E402
 import report_generator as rg  # noqa: E402
+import usage_analytics as ua  # noqa: E402
+import usage_extract as ux  # noqa: E402
 from config import CURRENCY, DEFAULT_REGION  # noqa: E402
 from cost_calculator import estimate_future, n  # noqa: E402
 from pricing_api import RULES, CatalogClient, PriceBook, PricingError  # noqa: E402
@@ -29,6 +35,10 @@ from usage_inputs import InputError, parse_inputs  # noqa: E402
 
 def make_client() -> CatalogClient:
     return CatalogClient()          # reads GCP_BILLING_API_KEY / GCP_QUOTA_PROJECT from the environment; tests replace this
+
+
+def make_runner(project: str, location: str):
+    return ux.BigQueryRunner(project, location)     # read-only BigQuery access; tests replace this
 
 
 def _set(section: dict, key: str, value) -> None:
@@ -116,6 +126,78 @@ def cmd_estimate(a) -> int:
     return 0
 
 
+def _check_forecast_args(a) -> None:
+    """Bad options become a clear message (exit 2), never a traceback and never a silently wrong forecast (a negative 'already used' allowance would enlarge the free tier)."""
+    if a.days < 1:
+        raise InputError("--days must be at least 1, got %d" % a.days)
+    if a.end:
+        try:
+            date.fromisoformat(a.end)
+        except ValueError:
+            raise InputError("--end must be YYYY-MM-DD, got %r" % a.end)
+    if a.horizon < 1:
+        raise InputError("--horizon must be at least 1 month, got %d" % a.horizon)
+    if a.spike_factor <= 0:
+        raise InputError("--spike-factor must be greater than zero, got %g" % a.spike_factor)
+    if not 1 <= a.preliminary_below <= a.representative_from:
+        raise InputError("--preliminary-below (%d) must be at least 1 and not above --representative-from (%d)" % (a.preliminary_below, a.representative_from))
+    for flag, v in (("--on-demand-free-tib-used", a.on_demand_free_tib_used), ("--storage-free-gib-used", a.storage_free_gib_used),
+                    ("--storage-growth-gib-per-month", a.storage_growth_gib_per_month)):
+        if v is not None and v < 0:
+            raise InputError("%s must not be negative, got %g" % (flag, v))
+    try:
+        re.compile(a.pipeline_pattern)
+    except re.error as e:
+        raise InputError("--pipeline-pattern is not a valid regular expression: %s" % e)
+
+
+def cmd_forecast(a) -> int:
+    """Forecast from ACTUAL usage: extract (read-only), analyse, price each future month with the existing calculator."""
+    _check_forecast_args(a)
+    scenarios = fc.build_scenarios(a.scenario, a.custom_growth, a.scenarios_file)
+    if a.usage_file:
+        try:
+            with open(a.usage_file, encoding="utf-8") as f:
+                data = ux.from_dict(json.load(f))
+        except (OSError, ValueError, KeyError) as e:
+            raise InputError("cannot read usage file %s: %s" % (a.usage_file, e))
+    else:
+        data = ux.extract(make_runner(a.project, a.location), a.project, a.location, days=a.days, end=date.fromisoformat(a.end) if a.end else None,
+                          billing_table=None if a.no_billing else a.billing_table, with_storage=not a.no_storage)
+    if a.save_usage:
+        with open(a.save_usage, "w", encoding="utf-8") as f:
+            json.dump(ux.to_dict(data), f, default=ux._enc)
+        print("wrote", a.save_usage, file=sys.stderr)
+    profiles = {p: ua.build_baseline(data, p, a.denominator, a.exclude_spikes, a.spike_factor, a.pipeline_pattern) for p in ("all", "pipeline")}
+    base = profiles[a.source]
+    if base.totals["billed_queries"] == 0:
+        raise InputError("no query billed any bytes in %s to %s for the '%s' profile: there is nothing to base a forecast on" % (base.start, base.end, a.source))
+    suff = ua.sufficiency(base.observed_days, a.preliminary_below, a.representative_from)
+    book = PriceBook.from_catalog(make_client(), (a.region or data.location).lower(), fc.PRICE_KEYS)
+    start_month = None
+    if a.start_month:
+        try:
+            start_month = date.fromisoformat(a.start_month + "-01")
+        except ValueError:
+            raise InputError("--start-month must be YYYY-MM, got %r" % a.start_month)
+    query_free_tier = a.free_tier == "enabled"
+    if not query_free_tier and a.on_demand_free_tib_used:
+        print("warning: --on-demand-free-tib-used is ignored with --free-tier disabled (the allowance is assumed already exhausted)", file=sys.stderr)
+    forecasts = fc.forecast_all(book, base, data.storage.total_bytes if data.storage else 0.0, scenarios, mode=a.growth_mode, months=a.horizon, start_month=start_month,
+                                storage_growth_gib_per_month=a.storage_growth_gib_per_month, free_tib_already_used=a.on_demand_free_tib_used or 0.0,
+                                free_gib_already_used=a.storage_free_gib_used or 0.0, query_free_tier=query_free_tier)
+    options = {"days": a.days, "end": a.end, "source": a.source, "denominator": a.denominator, "exclude_spikes": a.exclude_spikes, "spike_factor": a.spike_factor,
+               "growth_mode": a.growth_mode, "scenarios": scenarios, "horizon_months": a.horizon, "storage_growth_gib_per_month": a.storage_growth_gib_per_month,
+               "pipeline_pattern": a.pipeline_pattern, "query_free_tier": query_free_tier, "free_tib_already_used_ignored": (not query_free_tier) and bool(a.on_demand_free_tib_used),
+               "free_tib_already_used": (a.on_demand_free_tib_used or 0.0) if query_free_tier else 0.0}
+    report = rg.build_forecast_report(data, profiles, a.source, forecasts, fc.compare_actual(book, data), book, options, suff, ua.slot_summary(data.slots, base.start, data.end))
+    if a.out_dir:
+        for p in rg.write_forecast_outputs(report, a.out_dir):
+            print("wrote", p, file=sys.stderr)
+    print(json.dumps(report, indent=2, default=str) if a.format == "json" else rg.render_forecast_markdown(report))
+    return 0
+
+
 def cmd_prices(a) -> int:
     book = PriceBook.from_catalog(make_client(), (a.region or DEFAULT_REGION).lower(), list(RULES))
     print("Region %s. Retrieved %s from %s. Public list prices in %s." % (book.region, book.fetched_at, book.source, CURRENCY))
@@ -161,6 +243,42 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--storage-api-free-gib-used", type=float, help="free Storage Write API GiB already used this month by other usage on the billing account")
     p.set_defaults(fn=cmd_estimate)
 
+    p = sub.add_parser("forecast", help="forecast the monthly, quarterly and yearly BigQuery cost from ACTUAL usage read from the project (read-only)",
+                       description="Reads query history (INFORMATION_SCHEMA), current storage (__TABLES__) and the billing export, builds a baseline, and prices each future month.")
+    p.add_argument("--from-actual", action="store_true", help="use actual usage (the only mode of this command; accepted for clarity)")
+    g = p.add_argument_group("history")
+    g.add_argument("--days", type=int, default=30, help="complete UTC days of history to read, ending yesterday (default 30; the project may hold fewer)")
+    g.add_argument("--end", help="last day of the window, YYYY-MM-DD (default yesterday)")
+    g.add_argument("--source", choices=["all", "pipeline"], default="all", help="baseline from every identity, or only service accounts (default all)")
+    g.add_argument("--pipeline-pattern", default=ua.PIPELINE_PATTERN, help="regex of identities that count as pipeline (default: service accounts)")
+    g.add_argument("--denominator", choices=["calendar", "active"], default="calendar", help="average over every calendar day (default) or only days with activity")
+    g.add_argument("--exclude-spikes", action="store_true", help="leave spike days out of the baseline (they are always listed)")
+    g.add_argument("--spike-factor", type=float, default=ua.SPIKE_FACTOR, help="a spike is bytes billed above this multiple of the active-day median (default %g)" % ua.SPIKE_FACTOR)
+    g.add_argument("--preliminary-below", type=int, default=ua.PRELIMINARY_BELOW_DAYS, help="fewer observed days than this is 'preliminary' (default %d)" % ua.PRELIMINARY_BELOW_DAYS)
+    g.add_argument("--representative-from", type=int, default=ua.REPRESENTATIVE_FROM_DAYS, help="this many days or more is 'more representative' (default %d)" % ua.REPRESENTATIVE_FROM_DAYS)
+    g = p.add_argument_group("forecast")
+    g.add_argument("--scenario", action="append", help="baseline, moderate, high, custom, or all (repeatable; default all)")
+    g.add_argument("--custom-growth", type=float, help="adds the 'custom' scenario with this growth percentage")
+    g.add_argument("--scenarios-file", help="JSON {name: growth percent} replacing the default scenarios (baseline 0, moderate 20, high 50)")
+    g.add_argument("--growth-mode", choices=list(fc.GROWTH_MODES), default="step", help="step: a one-time uplift in every month (default); compound: the percentage is a monthly rate")
+    g.add_argument("--horizon", type=int, default=12, help="months to forecast (default 12; totals for 1, 3, 6 and 12 months where covered)")
+    g.add_argument("--start-month", help="first forecast month, YYYY-MM (default: next month)")
+    g.add_argument("--storage-growth-gib-per-month", type=float, default=0.0, help="assumed linear storage growth, GiB a month (default 0)")
+    g.add_argument("--free-tier", choices=["enabled", "disabled"], default="enabled",
+                   help="query free tier: enabled (default) applies the 1 TiB monthly allowance to each forecast month; disabled assumes it is already exhausted and bills every byte at the list rate. Storage is unaffected")
+    g.add_argument("--on-demand-free-tib-used", type=float, help="free query TiB each month already used by other usage on the billing account (ignored with --free-tier disabled)")
+    g.add_argument("--storage-free-gib-used", type=float, help="free storage already used each month by other usage on the billing account")
+    g = p.add_argument_group("sources")
+    g.add_argument("--project", default=ux.DEFAULT_PROJECT); g.add_argument("--location", default=ux.DEFAULT_LOCATION)
+    g.add_argument("--region", help="pricing region (default: the location)")
+    g.add_argument("--billing-table", default=ux.DEFAULT_BILLING_TABLE); g.add_argument("--no-billing", action="store_true", help="do not read the billing export")
+    g.add_argument("--no-storage", action="store_true", help="do not read current storage")
+    g.add_argument("--usage-file", help="use a saved extraction instead of reading GCP (offline, reproducible; its own window is used, so --days and --end are ignored)")
+    g.add_argument("--save-usage", help="save what was extracted to this JSON file")
+    p.add_argument("--out-dir", help="also write forecast.md and forecast.json here")
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.set_defaults(fn=cmd_forecast)
+
     p = sub.add_parser("prices", help="print the BigQuery prices the Catalog API returns for a region")
     p.add_argument("--region", help="default %s" % DEFAULT_REGION)
     p.set_defaults(fn=cmd_prices)
@@ -171,7 +289,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (InputError, PricingError) as e:
+    except (InputError, PricingError, ux.ExtractionError, fc.ForecastError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
 

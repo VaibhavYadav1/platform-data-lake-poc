@@ -45,6 +45,8 @@ class QueryInput:
     tables_per_query: int = 1           # tables each query references: the 10 MiB minimum applies per referenced table
     days_defaulted: bool = False        # operating days were not given and defaulted to 30
     free_tib_already_used: float = 0.0  # free query TiB this month already used by other usage on the same billing account
+    monthly_billed_bytes: float | None = None  # measured total bytes billed in the month (actual-usage forecasts): used as is, without the average-size rounding
+    apply_free_tier: bool = True        # False: the 1 TiB monthly allowance is assumed already exhausted, so every byte is billed at the list rate (free_tib_already_used is then ignored)
 
 
 @dataclass(frozen=True)

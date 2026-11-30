@@ -38,6 +38,63 @@ Invalid inputs and API problems print `error: ...` and exit with code 2.
 
 Without a key it uses Application Default Credentials (`gcloud auth application-default login`). Public prices need no IAM role.
 
+## Forecast from actual usage (`forecast`)
+
+`estimate` prices usage you type in. `forecast` reads the usage from the project instead, builds a baseline, and prices each of the coming months. Reading is **read-only**: SELECT queries and metadata listings. It creates, changes and deletes nothing in Google Cloud.
+
+```
+python scripts/cost_estimator/main.py forecast --from-actual --days 12 --scenario baseline
+python scripts/cost_estimator/main.py forecast --from-actual --days 30 --source pipeline --exclude-spikes --custom-growth 35 --growth-mode compound --out-dir cost_report
+python scripts/cost_estimator/main.py forecast --usage-file usage.json            # offline, from a saved extraction
+```
+
+Needs `pip install google-cloud-bigquery` and Application Default Credentials (`GCP_QUOTA_PROJECT` is honoured, as for `estimate`). `--save-usage usage.json` keeps what was read, so a forecast can be repeated without GCP. **That file holds the real identities, including people's email addresses: keep it out of git and do not share it.** The reports mask people.
+
+### What is read, and what each source is for
+
+| Source | Used for | Notes |
+|---|---|---|
+| `INFORMATION_SCHEMA.JOBS_BY_PROJECT` | query count, bytes processed and billed, slot ms, duration, cache hits, failures, statement type, who ran it | filter `job_type = 'QUERY' AND IFNULL(statement_type, '') != 'SCRIPT'`: a script parent repeats the bytes of its child jobs. Needs `bigquery.jobs.listAll`. About 180 days are retained. |
+| `INFORMATION_SCHEMA.JOBS_TIMELINE_BY_PROJECT` | slot analytics, shown as context | never converted to a reservation price: there is no billing model without a reservation |
+| `<dataset>.__TABLES__` | **current** storage | a snapshot, not a historical average. `TABLE_STORAGE` is not used (it needs permissions that are not granted, and is a snapshot too). There is no storage history. |
+| Cloud Billing export | actual billed cost, SKU lines, credits | a separate source of what was billed; it is never used as usage. It can lag or stop, and the report says so. |
+
+Only the jobs source is required. A denied or missing storage, timeline or billing source becomes a line under **Limitations** and the forecast continues.
+
+### Method
+
+1. **Daily records.** One per calendar day from the first day the project ran a query (days before the history began are not idle days) to the end of the window, zero-activity days included.
+2. **Baseline** per metric: mean, median, peak and P95 (P95 only with at least 20 observations). The mean uses calendar days by default (`--denominator calendar`) or only days with activity (`--denominator active`). Both means are always in the JSON.
+3. **Spikes.** A day with bytes billed above 3 times the median of the *active* days (`--spike-factor`) is flagged. Spikes are always listed. They leave the baseline only with `--exclude-spikes`, and then they leave both the sum and the day count.
+4. **Profiles.** `all` (every identity) and `pipeline` (service accounts, `--pipeline-pattern`). The report shows both and lists the identities in each; people are masked ("human user 1"), never an email address. `--source` picks the one the forecast uses.
+5. **Sufficiency.** Fewer than 30 observed days is "preliminary", 30 to 89 "limited", 90 or more "more representative" (`--preliminary-below`, `--representative-from`). The top label does not make a forecast reliable.
+6. **Each forecast month** = the daily baseline x that month's calendar days x a growth factor, priced by the existing calculator with the existing price book, so the free tiers are applied once per forecast month (or the query allowance is left out with `--free-tier disabled`, below). Quarter and year totals are the sums of the months.
+7. **Growth.** Scenarios `baseline` 0%, `moderate` 20%, `high` 50% (`--scenarios-file` replaces them; `--custom-growth` adds `custom`). `--growth-mode step` (default) is a one-time uplift in every month; `compound` treats the percentage as a monthly rate, so month n is `(1 + g)^n`.
+8. **Storage** starts from the current snapshot, is scaled by the same growth factor, and can grow by an assumed `--storage-growth-gib-per-month`. It is priced at its mid-month size. Every storage figure is an assumption.
+
+Query cost uses the measured `total_bytes_billed`, which already contains BigQuery's 10 MiB per-query minimum and per-query rounding, so the average-size rounding of `estimate` does not apply.
+
+### Free-tier mode (`--free-tier enabled | disabled`)
+
+An explicit setting for the **on-demand query** allowance (1 TiB a month). The default, `enabled`, is the behaviour described above.
+
+| | `enabled` (default) | `disabled` |
+|---|---|---|
+| Assumption | each forecast month has its own 1 TiB allowance | the allowance was already exhausted before the forecast begins |
+| Query cost | (TiB billed - 1 TiB, at least 0) x the list rate, month by month | every TiB billed x the list rate |
+| Free-tier deduction | the first TiB of each month, independently per month | always zero |
+| `--on-demand-free-tib-used` | honoured | ignored (a warning is printed and the report says so) |
+
+The setting changes nothing else: the same usage, growth and storage price are used, and the **storage** allowance (first 10 GiB-months) applies in both modes. With it `disabled`, the final query cost equals the `enabled` run's "query cost before free tier". Each forecast month shows bytes billed, the query cost before free tier, the free-tier deduction, the final query cost, the storage cost and the total, and the report states the mode in its own section. Quarter and year totals are sums of the months. `estimate` (manual) is untouched and always applies the free tier.
+
+### Not in a forecast
+
+Streaming inserts, the Storage API, Enterprise Edition and BI Engine. No reservation is configured on the project, and slot milliseconds are not a billing quantity, so no reservation charge is inferred; `estimate` still covers Enterprise and BI Engine from inputs you give. The report ends with **Actual versus estimated**, which keeps four figures apart: **A** what the billing export billed (gross, credits and net, for query processing and for all BigQuery SKUs), **B** the estimated query cost before the free tier, **C** the estimated query cost after the free tier (the monthly allowance is consumed by every day of the month in date order, compared or not), and **D** the first forecast month in the selected free-tier mode. The export prices usage inside the free tier at zero, so the actual query gross is comparable with C, never with B, and net (after credits) is never comparable with a list-price estimate. Days without billing data are named, and an incomplete export produces a warning.
+
+### Permissions
+
+The jobs and timeline views need `bigquery.jobs.listAll`. Billing export and `__TABLES__` need read access to those datasets. Nothing is changed to obtain them: a source that cannot be read is reported.
+
 ## Inputs
 
 All inputs are your assumptions. Give them as flags or in a JSON file (`example_usage.json`); flags win. A component that is not given, or
@@ -132,10 +189,14 @@ config.py            service IDs, environment variable names, units, billing con
 pricing_api.py       Catalog API client, SKU rules, price book, errors
 usage_inputs.py      expected usage: parsing, unit conversion, validation
 cost_calculator.py   the four cost components and the monthly and annual totals
-report_generator.py  Markdown and JSON "Estimated Future Cost" report
-main.py              CLI: estimate, prices
+report_generator.py  Markdown and JSON "Estimated Future Cost" report, and the forecast-from-actual report
+usage_extract.py     read-only extraction: jobs, slots, current storage (__TABLES__), billing export
+usage_analytics.py   daily records, baselines (mean, median, peak, P95), spikes, profiles, data sufficiency
+forecast.py          scenarios x months, priced by cost_calculator; actual-versus-estimated comparison
+main.py              CLI: estimate, forecast, prices
 example_usage.json   sample inputs
-tests/               147 pytest tests, no network (recorded catalog fixture, mocked API)
+scenarios.example.json  sample forecast scenarios
+tests/               pytest tests, no network or GCP (recorded catalog fixture, fake BigQuery runner)
 ```
 
 ## What has been verified (25 Nov 2026)
