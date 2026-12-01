@@ -169,3 +169,37 @@ def test_main_posts_diff_for_private_repo(tmp_path, monkeypatch):
     rc = ppc.main(["--plans-dir", str(tmp_path), "--repo", "o/r", "--pr", "5", "--commit", "c", "--build-url", "u"],
                   call=fake)
     assert rc == 0 and "```diff" in posted["body"]
+
+
+def test_find_pr_from_commit():
+    pulls = [{"number": 3, "state": "closed", "head": {"sha": "abc"}},
+             {"number": 9, "state": "open", "head": {"sha": "old"}},
+             {"number": 12, "state": "open", "head": {"sha": "abc"}}]
+    assert ppc.find_pr("o/r", "abc", "t", call=lambda *a, **k: pulls) == "12"
+    assert ppc.find_pr("o/r", "abc", "t", call=lambda *a, **k: pulls[:2]) == "9"
+    assert ppc.find_pr("o/r", "abc", "t", call=lambda *a, **k: pulls[:1]) == ""
+    assert ppc.find_pr("o/r", "", "t", call=lambda *a, **k: pulls) == ""
+
+    def boom(*a, **k):
+        raise ppc.urllib.error.URLError("down")
+    assert ppc.find_pr("o/r", "abc", "t", call=boom) == ""
+
+
+def test_main_finds_pr_when_trigger_passes_0(tmp_path, monkeypatch):
+    write(tmp_path, "shared", "0", FULL_PLAN)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    posted = []
+
+    def fake(method, url, token, payload=None):
+        if url.endswith("/commits/abc/pulls"):
+            return [{"number": 7, "state": "open", "head": {"sha": "abc"}}]
+        if url.endswith("/repos/o/r"):
+            return {"private": False}
+        if method == "GET":
+            return []
+        posted.append(url)
+        return {}
+
+    rc = ppc.main(["--plans-dir", str(tmp_path), "--repo", "o/r", "--pr", "0", "--commit", "abc",
+                   "--sha", "abc", "--build-url", "u"], call=fake)
+    assert rc == 0 and posted == [f"{ppc.API}/repos/o/r/issues/7/comments"]
