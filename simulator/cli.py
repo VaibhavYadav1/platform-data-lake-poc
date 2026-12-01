@@ -10,8 +10,8 @@ from pathlib import Path
 from .config import LakeSettings, Settings
 from .crm_export import CRMExportError, CRMState, generate_export, upload_to_gcs, write_export_folder
 from .db import connect
-from .seed import SeedError, seed
-from .state import snapshot
+# seed, batches and state (which imports seed) are imported only by the commands that use them (below): they need
+# data-lake-schema, which the cloud image doesn't install (test_tick_does_not_need_data_lake_schema)
 from .store_access import run as run_store_access  # grant, revoke, store-access-seed (D3, D6, AT-25)
 
 EXPECTED = Path(__file__).resolve().parent / "expected"

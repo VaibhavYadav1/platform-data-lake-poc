@@ -120,12 +120,12 @@ def run(project: str, env: str, location: str, links_into, api_enabled, docs) ->
 
     page, manifest = docs
     if page is None:
-        failures.append(f"no docs page at gs://{project}-dbt-docs/{env}/index.html (cloudbuild/main.yaml)")
+        failures.append(f"no docs page at gs://{project}-dbt-docs/{env}/index.html (cloudbuild/deploy-dbt-runner.yaml)")
     elif len(page) / 1024 < MIN_DOCS_KB:
         failures.append(f"the docs page is only {len(page) / 1024:.1f} KB: empty or broken")
 
     if manifest is None:
-        failures.append(f"no manifest.json at gs://{project}-dbt-docs/{env}/ (cloudbuild/main.yaml)")
+        failures.append(f"no manifest.json at gs://{project}-dbt-docs/{env}/ (cloudbuild/deploy-dbt-runner.yaml)")
     else:
         count, missing = models_without_description(manifest)
         if count == 0:

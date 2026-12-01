@@ -1,0 +1,60 @@
+# Deploy the CRM loader (B3) on pushes to main that touch loaders/crm/ (trigger poc-deploy-crm-loader,
+# terraform/shared/cloudbuild_main.tf). Plan: docs/poc2/cicd-monorepo-plan.md.
+#
+#   test -> build and push (:<commit sha> and :latest) -> point the Cloud Run job at :<sha>
+#
+# No smoke run: the loader writes raw_crm, so it runs only from its scheduler or the micro-batch workflow.
+# Terraform owns the job's settings (arguments, account) but ignores its image.
+#
+# Run the trigger by hand:  gcloud builds triggers run poc-deploy-crm-loader --branch=main
+
+substitutions:
+  _REGION: us-central1
+  _REPO: poc
+  _IMAGE: crm-loader
+  _JOB: poc-crm-loader
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1200s
+
+steps:
+  # pytest exits 5 when it collects nothing; that counts as a pass, as in pr.yaml.
+  - id: test
+    name: python:3.12-slim
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        pip install --quiet --no-cache-dir -r loaders/crm/requirements.txt pytest
+        rc=0
+        python -m pytest loaders/crm -q -p no:cacheprovider || rc=$$?
+        if [ "$$rc" -eq 5 ]; then echo "pytest: no tests collected"; exit 0; fi
+        exit "$$rc"
+
+  - id: build-push
+    name: gcr.io/cloud-builders/docker
+    waitFor: [test]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        img=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}
+        docker build -f loaders/crm/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA \
+          -t "$$img:$COMMIT_SHA" -t "$$img:latest" loaders/crm
+        docker push "$$img" --all-tags
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    waitFor: [build-push]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        gcloud run jobs update ${_JOB} --region=${_REGION} --project=$PROJECT_ID \
+          --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:$COMMIT_SHA
+        echo "deployed ${_JOB} -> ${_IMAGE}:$COMMIT_SHA"

@@ -4,7 +4,7 @@
 # change in dbt or publish.py. The console then shows raw_g2 -> build_<env> -> wh_<env>
 # (between tables, not columns).
 #
-# The docs bucket holds one static HTML page per environment, written by cloudbuild/main.yaml
+# The docs bucket holds one static HTML page per environment, written by cloudbuild/deploy-dbt-runner.yaml
 # after each deploy: gs://<project>-dbt-docs/<env>/index.html (plus manifest.json beside it, which
 # the AT-37 check reads to confirm every model has a description).
 
@@ -38,7 +38,7 @@ resource "google_storage_bucket" "dbt_docs" {
   }
 }
 
-# The deploy build (cloudbuild/main.yaml) runs as sa-cloudbuild-deploy and writes the pages.
+# The dbt-runner deploy build (cloudbuild/deploy-dbt-runner.yaml) runs as sa-cloudbuild-deploy and writes the pages.
 resource "google_storage_bucket_iam_member" "docs_writer" {
   bucket = google_storage_bucket.dbt_docs.name
   role   = "roles/storage.objectUser"
