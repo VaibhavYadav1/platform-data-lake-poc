@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from simulator.crm_export import CRMState, generate_export, write_export_folder
+from simulator.crm_export import G2_STORE_IDS, CRMState, generate_export, write_export_folder
 
 
 def test_crm_state_initialization():
@@ -65,6 +65,49 @@ def test_store_account_linking():
         assert store["account_id"] in state.accounts
         # Should have g2_store_id
         assert store["g2_store_id"].startswith("S")
+
+
+def _tenant(state, account_id):
+    """Top-level account of an account (what dbt's int_account__tenant computes)."""
+    while state.accounts[account_id]["parent_account_id"]:
+        account_id = state.accounts[account_id]["parent_account_id"]
+    return account_id
+
+
+def test_every_g2_store_has_exactly_one_active_crm_record():
+    # G2's stores are S101-S140. With S0001-S0100 no G2 store matched and every tenant_id was null (NO_CRM_RECORD).
+    state = CRMState.initialize(n_accounts=50, n_stores=100, seed=42)
+    active = {}
+    for s in state.stores.values():
+        if s["status"] == "Active":
+            active.setdefault(s["g2_store_id"], []).append(s["crm_store_id"])
+    for g2 in G2_STORE_IDS:
+        assert len(active.get(g2, [])) == 1, g2
+    assert "S999" not in active  # the probe store keeps no CRM record (DQ37)
+
+
+def test_crm_only_stores_never_use_a_g2_store_id():
+    state = CRMState.initialize(n_accounts=50, n_stores=100, seed=42)
+    crm_only = [s["g2_store_id"] for s in state.stores.values() if s["g2_store_id"] not in G2_STORE_IDS]
+    assert len(crm_only) == 100 - len(G2_STORE_IDS)
+    assert all(g.startswith("S0") for g in crm_only)
+
+
+def test_tenant_a_and_b_are_separate_tenants_with_16_and_8_stores():
+    state = CRMState.initialize(n_accounts=50, n_stores=100, seed=42)
+    assert state.accounts["ACC00005"]["parent_account_id"] == ""  # tenant B is top-level, not a child of ACC00001
+    assert {_tenant(state, f"ACC0000{n}") for n in (2, 3, 4)} == {"ACC00001"}
+    per_tenant = {}
+    for s in state.stores.values():
+        if s["g2_store_id"] in G2_STORE_IDS:
+            t = _tenant(state, s["account_id"])
+            per_tenant[t] = per_tenant.get(t, 0) + 1
+    assert per_tenant["ACC00001"] == 16 and per_tenant["ACC00005"] == 8 and per_tenant["ACC00031"] == 6
+
+
+def test_small_states_fall_back_to_existing_accounts():
+    state = CRMState.initialize(n_accounts=10, n_stores=20, seed=42)
+    assert all(s["account_id"] in state.accounts for s in state.stores.values())
 
 
 def test_work_order_references():
