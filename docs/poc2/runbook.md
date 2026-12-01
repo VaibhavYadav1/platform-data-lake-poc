@@ -396,13 +396,14 @@ published. DQ41 (an email-like value in `build`) stops the run *before* anything
 
 **Check DQ39 results:**
 ```sql
-SELECT entity, incremental_only, full_refresh_only, total_diff, checked_at
+-- dq_result is shared with dbt's test results; DQ39 writes two rows per fact (one per direction)
+SELECT invocation_id AS run_id, test_unique_id, failures, status, logged_at
 FROM `<project>.ops_dev.dq_result`
-WHERE check_id = 'DQ39'
-ORDER BY checked_at DESC;
+WHERE test_name LIKE 'dq39_%'
+ORDER BY logged_at DESC, test_unique_id;
 ```
 
-**If DQ39 shows drift** (non-zero `total_diff`):
+**If DQ39 shows drift** (non-zero `failures` on a `dq39_*` row):
 1. Identify which fact has drift
 2. Check the incremental logic in `dbt/models/marts/<fact>.sql`
 3. Look for late-arriving changes outside the lookback window
@@ -707,20 +708,22 @@ ORDER BY age_minutes DESC;
 
 **Recent comparisons:**
 ```sql
-SELECT entity, incremental_only, full_refresh_only, total_diff, checked_at
+SELECT invocation_id AS run_id, test_unique_id, failures, status, logged_at
 FROM `<project>.ops_dev.dq_result`
-WHERE check_id = 'DQ39'
-ORDER BY checked_at DESC
-LIMIT 10;
+WHERE test_name LIKE 'dq39_%'
+ORDER BY logged_at DESC, test_unique_id
+LIMIT 20;
 ```
 
 **Any non-zero diffs:**
 ```sql
-SELECT entity, total_diff, checked_at
+SELECT invocation_id AS run_id, REGEXP_EXTRACT(test_name, r'^dq39_(.*)$') AS fact,
+       SUM(failures) AS total_diff, MAX(logged_at) AS logged_at
 FROM `<project>.ops_dev.dq_result`
-WHERE check_id = 'DQ39'
-  AND total_diff > 0
-ORDER BY checked_at DESC;
+WHERE test_name LIKE 'dq39_%'
+GROUP BY 1, 2
+HAVING total_diff > 0
+ORDER BY logged_at DESC;
 ```
 
 ---
