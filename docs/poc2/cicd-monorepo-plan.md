@@ -562,6 +562,7 @@ The tag is the full commit SHA: `git show <sha>` shows the code. Images built be
 | 2026-11-30 | **Triggers switched on in the branch** (`cloudbuild_main_trigger_disabled = false`, `cloudbuild_pr_plan_disabled = false`): created enabled by the first apply. First runs started by hand with `gcloud builds triggers run` (section 13, steps 5–6). `poc-pr-checks` stays off | Team |
 | 2026-11-30 | The PR comment token is optional: without it the PR check still plans and gates and prints the comment in its log | Team |
 | 2026-11-30 | `sa-cloudbuild` narrowed: secret values only for the 4 named secrets, state bucket read-only | Team |
+| 2026-12-01 | `poc-night-off` and `poc-morning-on` get `ignore_changes = [paused]`, like watchdog and micro-batch: Terraform sets `paused` only at creation; pausing and resuming is done with gcloud, and no apply (including `poc-infra-apply` on merge) changes it | Team |
 
 ## 12. Implementation log
 
@@ -610,6 +611,24 @@ the agent; every GCP command it ran was read-only.
 - `env` (dev): **10 add, 1 change, 0 destroy.**
   - Add: 10 `module.security` dataset IAM members.
   - Change: `poc-dbt-runner-dev` labels, `deletion_protection` true → false.
+
+### 2026-12-01: merge and rollout (sections 13 and 14.3)
+
+| # | What was done | Evidence / result |
+| --- | --- | --- |
+| 30 | PR #8 (`feat/cicd-per-service-deploy`) blocked: branch protection required `poc-pr-checks`, which is disabled, and `poc-pr-terraform-plan` didn't exist yet. Required check removed by the repository admin; merged as `11a615b` | Note added to 13, step 2 |
+| 31 | Shared plan before apply: `1 import, 19 add, 9 change, 3 destroy`. The extra change: `poc-night-off` `paused = false -> true` (resumed by hand, tfvars says paused). The 3 destroys as expected | `terraform show shared.tfplan` |
+| 32 | Applied shared. Everything applied except `module.audit_sink.google_project_iam_audit_config.iamcredentials[0]`: `400 Service iamcredentials.googleapis.com does not exist or does not support service level configuration`. Re-plan: `1 to add` (that resource only) | 5 triggers enabled, `poc-main-deploy` gone, secret `github-pr-comment-token` created |
+| 33 | Applied dev: `10 add, 1 change, 0 destroy` as expected (`module.security` dataset IAM members; `poc-dbt-runner-dev` labels, `deletion_protection`; no image change) | Re-plan: No changes |
+| 34 | GitHub token (fine-grained, this repository, Pull requests: Read and write) added to `github-pr-comment-token` as version 1. **Expires 2027-03-01** (90 days, 14.3: renew before then) | `gcloud secrets versions list`: version 1 enabled |
+| 35 | PR #9: audit config service changed to `iam.googleapis.com` (`d03fdcc`). First PR plan (`dddc0601`) passed but printed `NOT POSTED`: the trigger passed `_PR_NUMBER = 0`. Fixed in `1072edf`: the script finds the PR from `$COMMIT_SHA` when the number is 0 | Build `764fe769`: `PR comment created on ...#9` |
+| 36 | PR #9 merged (`606156e`). `poc-infra-apply` ran on its own: deploy SA permissions OK, audit config created (step 5) | Build `f3449e39` SUCCESS |
+| 37 | First deploy of each service by hand (step 6) | Builds `8062c539` simulator, `d33978a6` crm-loader, `8afce41d` dbt-runner: all SUCCESS. `poc-source-simulator`, `poc-crm-loader`, `poc-dbt-runner-dev` all on `:606156e08fb1…` (B2 fixed: simulator no longer on `b2ec315`) |
+| 38 | `ignore_changes = [paused]` added to the `poc-night-off` and `poc-morning-on` scheduler jobs (decision 2026-12-01). `id.slice(0:8)` in the runbook's `gcloud builds list` replaced by `id` (it printed the ID as a list of characters) | `terraform validate` OK; shared plan: No changes |
+
+Still open: step 7 (all schedulers paused; resume `poc-simulator-tick` when the team agrees, then check ticks and
+`wheel_event`); `poc-pr-terraform-plan` as the required check on `main` (14.3 step 4); a second push to a PR updating
+the same comment (not yet seen).
 
 ## 13. Merge and deploy runbook
 
