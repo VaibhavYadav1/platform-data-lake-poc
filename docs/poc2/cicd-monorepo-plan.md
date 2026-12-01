@@ -454,7 +454,7 @@ Check the filters against the repo whenever a new file is read by `file()` or co
 
 ```powershell
 gcloud builds list --project gks-datalake-poc2-dev --limit 5 `
-  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"
+  --format="table(id,status,substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"
 ```
 
 **Done when:** every row behaves as expected, and every build is `SUCCESS`.
@@ -648,6 +648,11 @@ git push origin main
 
 Expected: one `poc-main-deploy` build that fails immediately (see the table above).
 
+**Merging through a pull request instead:** if branch protection on `main` requires `poc-pr-checks`, the PR waits
+forever ("Expected — Waiting for status to be reported"): that trigger is disabled, and `poc-pr-terraform-plan` doesn't
+exist until step 3. A repository admin removes `poc-pr-checks` from the required checks first, and after the first PR
+plan has run, adds `poc-pr-terraform-plan (gks-datalake-poc2-dev)` instead (14.3 step 4). Seen on 2026-12-01.
+
 ### Step 3: apply shared
 
 **First check the Cloud SQL instance is running.** Terraform reads the `g2` database and the `postgres` user in it;
@@ -692,7 +697,7 @@ account's permissions (it replaces the impersonation check of the earlier plan):
 ```powershell
 gcloud builds triggers run poc-infra-apply --branch=main --project gks-datalake-poc2-dev
 gcloud builds list --project gks-datalake-poc2-dev --limit 3 `
-  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,createTime.date('%H:%M'))"
+  --format="table(id,status,substitutions.TRIGGER_NAME,createTime.date('%H:%M'))"
 ```
 
 **Done when** the build is `SUCCESS` and its log shows `No changes` (or `0 added, 0 changed, 0 destroyed`) for shared
@@ -706,7 +711,7 @@ $P = "gks-datalake-poc2-dev"
 gcloud builds triggers run poc-deploy-simulator  --branch=main --project $P   # test, build, deploy, one smoke tick
 gcloud builds triggers run poc-deploy-crm-loader --branch=main --project $P
 gcloud builds triggers run poc-deploy-dbt-runner --branch=main --project $P   # also publishes dbt docs
-gcloud builds list --project $P --limit 5 --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME)"
+gcloud builds list --project $P --limit 5 --format="table(id,status,substitutions.TRIGGER_NAME)"
 ```
 
 **Done when** all three are `SUCCESS`, and `gcloud run jobs list --project $P --region us-central1` shows every job's
