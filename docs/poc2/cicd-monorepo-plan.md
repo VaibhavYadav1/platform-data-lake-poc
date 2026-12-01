@@ -454,7 +454,7 @@ Check the filters against the repo whenever a new file is read by `file()` or co
 
 ```powershell
 gcloud builds list --project gks-datalake-poc2-dev --limit 5 `
-  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"
+  --format="table(id,status,substitutions.TRIGGER_NAME,substitutions.SHORT_SHA)"
 ```
 
 **Done when:** every row behaves as expected, and every build is `SUCCESS`.
@@ -562,6 +562,7 @@ The tag is the full commit SHA: `git show <sha>` shows the code. Images built be
 | 2026-11-30 | **Triggers switched on in the branch** (`cloudbuild_main_trigger_disabled = false`, `cloudbuild_pr_plan_disabled = false`): created enabled by the first apply. First runs started by hand with `gcloud builds triggers run` (section 13, steps 5–6). `poc-pr-checks` stays off | Team |
 | 2026-11-30 | The PR comment token is optional: without it the PR check still plans and gates and prints the comment in its log | Team |
 | 2026-11-30 | `sa-cloudbuild` narrowed: secret values only for the 4 named secrets, state bucket read-only | Team |
+| 2026-12-01 | `poc-night-off` and `poc-morning-on` get `ignore_changes = [paused]`, like watchdog and micro-batch: Terraform sets `paused` only at creation; pausing and resuming is done with gcloud, and no apply (including `poc-infra-apply` on merge) changes it | Team |
 
 ## 12. Implementation log
 
@@ -611,6 +612,24 @@ the agent; every GCP command it ran was read-only.
   - Add: 10 `module.security` dataset IAM members.
   - Change: `poc-dbt-runner-dev` labels, `deletion_protection` true → false.
 
+### 2026-12-01: merge and rollout (sections 13 and 14.3)
+
+| # | What was done | Evidence / result |
+| --- | --- | --- |
+| 30 | PR #8 (`feat/cicd-per-service-deploy`) blocked: branch protection required `poc-pr-checks`, which is disabled, and `poc-pr-terraform-plan` didn't exist yet. Required check removed by the repository admin; merged as `11a615b` | Note added to 13, step 2 |
+| 31 | Shared plan before apply: `1 import, 19 add, 9 change, 3 destroy`. The extra change: `poc-night-off` `paused = false -> true` (resumed by hand, tfvars says paused). The 3 destroys as expected | `terraform show shared.tfplan` |
+| 32 | Applied shared. Everything applied except `module.audit_sink.google_project_iam_audit_config.iamcredentials[0]`: `400 Service iamcredentials.googleapis.com does not exist or does not support service level configuration`. Re-plan: `1 to add` (that resource only) | 5 triggers enabled, `poc-main-deploy` gone, secret `github-pr-comment-token` created |
+| 33 | Applied dev: `10 add, 1 change, 0 destroy` as expected (`module.security` dataset IAM members; `poc-dbt-runner-dev` labels, `deletion_protection`; no image change) | Re-plan: No changes |
+| 34 | GitHub token (fine-grained, this repository, Pull requests: Read and write) added to `github-pr-comment-token` as version 1. **Expires 2027-03-01** (90 days, 14.3: renew before then) | `gcloud secrets versions list`: version 1 enabled |
+| 35 | PR #9: audit config service changed to `iam.googleapis.com` (`d03fdcc`). First PR plan (`dddc0601`) passed but printed `NOT POSTED`: the trigger passed `_PR_NUMBER = 0`. Fixed in `1072edf`: the script finds the PR from `$COMMIT_SHA` when the number is 0 | Build `764fe769`: `PR comment created on ...#9` |
+| 36 | PR #9 merged (`606156e`). `poc-infra-apply` ran on its own: deploy SA permissions OK, audit config created (step 5) | Build `f3449e39` SUCCESS |
+| 37 | First deploy of each service by hand (step 6) | Builds `8062c539` simulator, `d33978a6` crm-loader, `8afce41d` dbt-runner: all SUCCESS. `poc-source-simulator`, `poc-crm-loader`, `poc-dbt-runner-dev` all on `:606156e08fb1…` (B2 fixed: simulator no longer on `b2ec315`) |
+| 38 | `ignore_changes = [paused]` added to the `poc-night-off` and `poc-morning-on` scheduler jobs (decision 2026-12-01). `id.slice(0:8)` in the runbook's `gcloud builds list` replaced by `id` (it printed the ID as a list of characters) | `terraform validate` OK; shared plan: No changes |
+
+Still open: step 7 (all schedulers paused; resume `poc-simulator-tick` when the team agrees, then check ticks and
+`wheel_event`); `poc-pr-terraform-plan` as the required check on `main` (14.3 step 4); a second push to a PR updating
+the same comment (not yet seen).
+
 ## 13. Merge and deploy runbook
 
 Run these from the repo root in PowerShell, as a user with Owner (or equivalent) on `gks-datalake-poc2-dev`. Record
@@ -647,6 +666,11 @@ git push origin main
 ```
 
 Expected: one `poc-main-deploy` build that fails immediately (see the table above).
+
+**Merging through a pull request instead:** if branch protection on `main` requires `poc-pr-checks`, the PR waits
+forever ("Expected — Waiting for status to be reported"): that trigger is disabled, and `poc-pr-terraform-plan` doesn't
+exist until step 3. A repository admin removes `poc-pr-checks` from the required checks first, and after the first PR
+plan has run, adds `poc-pr-terraform-plan (gks-datalake-poc2-dev)` instead (14.3 step 4). Seen on 2026-12-01.
 
 ### Step 3: apply shared
 
@@ -692,7 +716,7 @@ account's permissions (it replaces the impersonation check of the earlier plan):
 ```powershell
 gcloud builds triggers run poc-infra-apply --branch=main --project gks-datalake-poc2-dev
 gcloud builds list --project gks-datalake-poc2-dev --limit 3 `
-  --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME,createTime.date('%H:%M'))"
+  --format="table(id,status,substitutions.TRIGGER_NAME,createTime.date('%H:%M'))"
 ```
 
 **Done when** the build is `SUCCESS` and its log shows `No changes` (or `0 added, 0 changed, 0 destroyed`) for shared
@@ -706,7 +730,7 @@ $P = "gks-datalake-poc2-dev"
 gcloud builds triggers run poc-deploy-simulator  --branch=main --project $P   # test, build, deploy, one smoke tick
 gcloud builds triggers run poc-deploy-crm-loader --branch=main --project $P
 gcloud builds triggers run poc-deploy-dbt-runner --branch=main --project $P   # also publishes dbt docs
-gcloud builds list --project $P --limit 5 --format="table(id.slice(0:8),status,substitutions.TRIGGER_NAME)"
+gcloud builds list --project $P --limit 5 --format="table(id,status,substitutions.TRIGGER_NAME)"
 ```
 
 **Done when** all three are `SUCCESS`, and `gcloud run jobs list --project $P --region us-central1` shows every job's
