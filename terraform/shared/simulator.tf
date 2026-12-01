@@ -66,6 +66,22 @@ resource "google_bigquery_dataset_iam_member" "simulator_writes_datalake" {
   member     = "serviceAccount:${google_service_account.simulator.email}"
 }
 
+# A9: the wheel writer appends with BigQuery load jobs, and a job is created in the project (bigquery.jobs.create).
+# dataEditor on the dataset alone gives 403 "Access Denied ... bigquery.jobs.create" on every tick (2026-12-01).
+resource "google_project_iam_member" "simulator_bq_job_user" {
+  project = var.project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.simulator.email}"
+}
+
+# A7: the tick publishes case events to poc-case-events (CASE_TOPIC). Publisher on this topic only.
+resource "google_pubsub_topic_iam_member" "simulator_publishes_case_events" {
+  project = var.project_id
+  topic   = module.pubsub_bq.topic_id
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:${google_service_account.simulator.email}"
+}
+
 # Cloud SQL connection (the job's /cloudsql socket) and the simulator_user password
 resource "google_project_iam_member" "simulator_sql_client" {
   project = var.project_id
@@ -153,6 +169,8 @@ resource "google_cloud_run_v2_job" "simulator" {
     google_secret_manager_secret_iam_member.simulator_password,
     google_storage_bucket_iam_member.simulator_writes_crm,
     google_bigquery_dataset_iam_member.simulator_writes_datalake,
+    google_project_iam_member.simulator_bq_job_user,
+    google_pubsub_topic_iam_member.simulator_publishes_case_events,
   ]
 
   lifecycle {

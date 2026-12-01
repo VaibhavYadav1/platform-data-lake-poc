@@ -5,6 +5,9 @@ alert_email = "d58496961@gmail.com"
 # B2: the simulator writes the hourly CRM export here (bucket created in crm_exports.tf)
 simulator_crm_bucket = "gks-datalake-poc2-dev-crm-exports"
 
+# A7: the tick publishes 1-5 case events per tick here (topic from case_events.tf). Empty = case events off.
+simulator_case_topic = "projects/gks-datalake-poc2-dev/topics/poc-case-events"
+
 # Cloud Build triggers. true = off. Image tags are never set here: the deploy pipelines set them and Terraform
 # ignores them (docs/poc2/cicd-monorepo-plan.md).
 cloudbuild_triggers_disabled = true # poc-pr-checks (pytest, dbt CI) stays off: its dbt step last failed (26 Nov)
