@@ -23,8 +23,9 @@ tenant_principals:
   - serviceAccount:sa-tenant-b-user@gks-datalake-poc2-dev.iam.gserviceaccount.com
   - serviceAccount:sa-app-tenant-a@gks-datalake-poc2-dev.iam.gserviceaccount.com
   - serviceAccount:sa-app-tenant-b@gks-datalake-poc2-dev.iam.gserviceaccount.com
-  # - user:<Looker Studio user A>   (D10: add for the check, then remove)
-  # - user:<Looker Studio user B>
+  # Looker Studio users (D10, F5): add for the check, then remove. Mapped in g2.store_access to ACC00001 / ACC00005.
+  - user:shreyashpatil21121999@gmail.com
+  - user:shreyashpatil3493@gmail.com
 
 # Fail when tenant-scoped tables exist but no policy SQL does. Keep true.
 require_policies: true

@@ -22,6 +22,7 @@ vars:
   pii_deny_columns: ["email", "phone", "first_name", "last_name", "user_name", "contact_name"]
   pii_value_scan_allow: []   # DQ41 value scan: columns that may hold emails by design (none: map_tenant_access stores hashes, spike 1)
   quarantine_error_pct: 5         # C7: above this share of quarantined incidents the run fails
+  enable_store_access: true       # D3: raw_g2.g2_store_access exists (1 Dec 2026), so stg_g2__store_access and map_tenant_access build
 
 models:
   poc_dwh:

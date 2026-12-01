@@ -27,3 +27,6 @@ skip_service_accounts = ["sa-simulator", "sa-crm-loader", "sa-orchestrator"]
 
 # D5, D6: who runs the security suite. Token creator on the test identities only (never on a writer).
 security_test_runners = ["user:patilshreyash2112@gmail.com"]
+
+# D10, F5: the two Looker Studio tenant users (job user here; viewer on wh_<env> in <env>.tfvars). Remove after the check.
+human_readers = ["user:shreyashpatil21121999@gmail.com", "user:shreyashpatil3493@gmail.com"]
