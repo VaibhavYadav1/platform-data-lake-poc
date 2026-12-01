@@ -210,8 +210,10 @@ class CRMState:
 
     def plant_issues(self, export_time: datetime) -> None:
         """Plant data quality issues for testing (DQ36, DQ33, etc.)."""
-        # DQ36: Unknown customer type
-        if "ACC99999" not in self.accounts and self.rng.random() < 0.3:
+        # DQ36: Unknown customer type. Always planted when asked (--plant-issues): POC B requires that the simulator
+        # can plant one, and the acceptance run must not depend on a dice roll (it was a 30% chance, so most runs
+        # planted nothing and test_plant_issues_adds_unknown_type failed with seed 42).
+        if "ACC99999" not in self.accounts:
             self.accounts["ACC99999"] = {
                 "account_id": "ACC99999",
                 "account_name": "Unknown Type Company",
@@ -335,9 +337,10 @@ def write_export_folder(
     manifest_entries = []
     for filename, content in csv_files.items():
         file_path = export_folder / filename
-        file_path.write_text(content, encoding="utf-8")
-        
         file_bytes = content.encode("utf-8")
+        # Bytes, not write_text: text mode turns \n into \r\n on Windows, and the file would no longer match the
+        # size and MD5 in the manifest, which the CRM loader checks (an export written on Windows was rejected)
+        file_path.write_bytes(file_bytes)
         md5 = hashlib.md5(file_bytes).hexdigest()
         
         manifest_entries.append({
@@ -392,6 +395,14 @@ def upload_to_gcs(bucket_name: str, prefix: str, export_time: datetime, csv_file
     manifest_blob.upload_from_string(json.dumps(manifest, indent=2), content_type="application/json")
     
     return f"gs://{bucket_name}/{folder_path}"
+
+
+def export_exists(bucket_name: str, prefix: str, export_time: datetime) -> bool:
+    """True when this hour's export is complete: its manifest.json (written last) is in the bucket."""
+    from google.cloud import storage
+
+    ts_name = export_time.strftime("%Y%m%dT%H%M%SZ")
+    return storage.Client().bucket(bucket_name).blob(f"{prefix}/export_ts={ts_name}/manifest.json").exists()
 
 
 class CRMExportError(Exception):

@@ -8,6 +8,9 @@
 # The dbt work runs in the Cloud Run job poc-dbt-runner-<env> (E3): `microbatch` is dbt build and,
 # only if dbt exited 0, publish.py (E5). The job has max_retries = 0; this workflow decides what a
 # failure means:
+#   - load_crm: the loader (poc-crm-loader) gets its bucket and project as command-line arguments. It exits 0 when it
+#     HOLDS an export (change-size guard, DQ42): later exports wait behind the held one, the workflow goes on, and dbt
+#     builds from what was loaded last. It exits 1 when an export FAILED: the workflow stops here and dbt does not run.
 #   - load_crm, build_publish, freshness: a failure fails the workflow (so the "failed poc-*
 #     workflow" alert fires), after the failed step is logged;
 #   - freshness_src: warn only. A stale source is reported, it does not stop the build.
@@ -15,12 +18,12 @@
 # single_run: if an older execution of this workflow is still ACTIVE, this one logs SKIPPED and
 # returns. The oldest active execution always runs, so two overlapping runs never both skip.
 #
-# Settings: Terraform sets the environment variables POC_ENV and POC_RUN_CRM_LOADER on each
+# Settings: Terraform sets the environment variables POC_ENV, POC_RUN_CRM_LOADER and POC_CRM_BUCKET on each
 # workflow (dev runs the CRM loader, int does not). A caller can override any of them in args.
 #
 # Run by hand:  gcloud workflows run poc-micro-batch-dev --location us-central1 --data='{}'
 # Arguments (all optional):
-#   env, location, run_crm_loader (bool), run_freshness (bool), dbt_job, crm_job,
+#   env, location, run_crm_loader (bool), run_freshness (bool), dbt_job, crm_job, crm_bucket, crm_prefix,
 #   dbt_timeout_seconds, crm_timeout_seconds
 main:
   params: [args]
@@ -42,8 +45,13 @@ main:
           - env_name: ${default(map.get(cfg, "env"), sys.get_env("POC_ENV", "dev"))}
           - run_crm_loader: ${default(map.get(cfg, "run_crm_loader"), sys.get_env("POC_RUN_CRM_LOADER", "false") == "true")}
           - run_freshness: ${default(map.get(cfg, "run_freshness"), true)}
+          # The freshness check is skipped when the last successful one is younger than this (same 8 minutes as the watchdog).
+          - freshness_threshold_seconds: ${default(map.get(cfg, "freshness_threshold_seconds"), 480)}
+          - dbt_vars: ${map.get(cfg, "dbt_vars")}
           - dbt_job: ${default(map.get(cfg, "dbt_job"), "poc-dbt-runner-" + env_name)}
           - crm_job: ${default(map.get(cfg, "crm_job"), "poc-crm-loader")}
+          - crm_bucket: ${default(map.get(cfg, "crm_bucket"), sys.get_env("POC_CRM_BUCKET", ""))}
+          - crm_prefix: ${default(map.get(cfg, "crm_prefix"), "crm")}
           # The dbt job's own timeout is 15 minutes; wait a little longer than that.
           - dbt_timeout_seconds: ${default(map.get(cfg, "dbt_timeout_seconds"), 1200)}
           - crm_timeout_seconds: ${default(map.get(cfg, "crm_timeout_seconds"), 900)}
@@ -118,12 +126,29 @@ main:
         switch:
           - condition: ${run_crm_loader}
             steps:
+              # No bucket is a setup error, not a reason to skip: a silent skip is how an unfilled raw_crm goes unnoticed.
+              - check_crm_bucket:
+                  switch:
+                    - condition: ${crm_bucket == ""}
+                      steps:
+                        - log_no_crm_bucket:
+                            call: log_step
+                            args:
+                              ctx: ${ctx}
+                              step_order: 2
+                              step: "load_crm"
+                              entity: ${crm_job}
+                              status: "FAILED"
+                              error: "run_crm_loader is true but no crm_bucket is set (POC_CRM_BUCKET or the crm_bucket argument)"
+                              started: ${sys.now()}
+                        - raise_no_crm_bucket:
+                            raise: "run_crm_loader is true but no crm_bucket is set"
               - run_crm_loader_job:
                   call: run_job
                   args:
                     ctx: ${ctx}
                     job: ${crm_job}
-                    job_args: null
+                    job_args: ${["--bucket", crm_bucket, "--prefix", crm_prefix, "--project", project_id]}
                     timeout: ${crm_timeout_seconds}
                     step_order: 2
                     step: "load_crm"
@@ -154,35 +179,98 @@ main:
           warn_only: true
 
     # ---- build_publish: dbt build, then publish.py if dbt exited 0 --------------------------
+    # E11 passes dbt_vars to force a failure in the middle of the build. entrypoint.sh hands the
+    # extra arguments to `dbt build`. Only this step gets them: source freshness and the freshness
+    # check are separate dbt calls.
+    - prepare_build_args:
+        assign:
+          - build_args: ["microbatch"]
+    - add_dbt_vars:
+        switch:
+          - condition: ${dbt_vars != null}
+            assign:
+              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
     - build_publish:
         call: run_job
         args:
           ctx: ${ctx}
           job: ${dbt_job}
-          job_args: ["microbatch"]
+          job_args: ${build_args}
           timeout: ${dbt_timeout_seconds}
           step_order: 4
           step: "build_publish"
           warn_only: false
 
-    # ---- freshness --------------------------------------------------------------------------
+    # ---- freshness: runs only when the last successful check is older than the threshold ----
+    # Same 8 minutes as the watchdog (freshness_threshold_seconds). Any problem reading the last check time
+    # means "run it": a check that runs too often is harmless, one that never runs is not.
     - freshness:
         switch:
           - condition: ${run_freshness}
             steps:
-              - run_freshness_check:
-                  call: run_job
-                  args:
-                    ctx: ${ctx}
-                    job: ${dbt_job}
-                    job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
-                    timeout: ${dbt_timeout_seconds}
-                    step_order: 5
-                    step: "freshness"
-                    warn_only: false
+              - init_freshness_gate:
+                  assign:
+                    - seconds_since_last: null
+                    - should_run_freshness: true
+              - check_last_freshness:
+                  try:
+                    steps:
+                      - query_last_check:
+                          call: googleapis.bigquery.v2.jobs.query
+                          args:
+                            projectId: ${project_id}
+                            body:
+                              query: '${"SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), MAX(finished_at), SECOND) AS s FROM `" + project_id + "." + ctx.ops_dataset + "." + ctx.table_id + "` WHERE step = ''freshness'' AND status = ''SUCCESS''"}'
+                              useLegacySql: false
+                              timeoutMs: 10000
+                          result: last_check_response
+                      - read_last_check_time:
+                          switch:
+                            - condition: ${len(default(map.get(last_check_response, "rows"), [])) > 0}
+                              assign:
+                                - seconds_since_last: ${last_check_response.rows[0].f[0].v}
+                      - decide_from_age:
+                          switch:
+                            - condition: ${seconds_since_last != null}
+                              assign:
+                                - should_run_freshness: ${double(seconds_since_last) > freshness_threshold_seconds}
+                  except:
+                    as: query_err
+                    steps:
+                      - log_query_failure:
+                          call: sys.log
+                          args:
+                            severity: WARNING
+                            text: '${"Could not read the last freshness check time, running the check: " + default(map.get(query_err, "message"), "unknown error")}'
+              - decide_freshness:
+                  switch:
+                    - condition: ${should_run_freshness}
+                      steps:
+                        - run_freshness_check:
+                            call: run_job
+                            args:
+                              ctx: ${ctx}
+                              job: ${dbt_job}
+                              job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
+                              timeout: ${dbt_timeout_seconds}
+                              step_order: 5
+                              step: "freshness"
+                              warn_only: false
+                    - condition: true
+                      steps:
+                        - log_freshness_throttled:
+                            call: log_step
+                            args:
+                              ctx: ${ctx}
+                              step_order: 5
+                              step: "freshness"
+                              entity: ${dbt_job}
+                              status: "SKIPPED"
+                              error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
+                              started: ${sys.now()}
           - condition: true
             steps:
-              - log_freshness_skipped:
+              - log_freshness_disabled:
                   call: log_step
                   args:
                     ctx: ${ctx}

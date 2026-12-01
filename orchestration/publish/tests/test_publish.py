@@ -256,6 +256,24 @@ def test_tenant_tables_without_policy_sql_fail_closed():
         go(FakeRunner(), tables=(DIM,), policies=[])
 
 
+def test_missing_mapping_skips_the_tenant_policy_only():
+    no_mapping = {k: v for k, v in COLS.items() if k != "map_tenant_access"}
+    tenant_policy = p.Policy(
+        "rls_tenant", "CREATE ROW ACCESS POLICY IF NOT EXISTS rls_tenant ON `{project}.wh_{env}.{table}` "
+        "GRANT TO ({tenant_principals}) FILTER USING (tenant_id IN (SELECT tenant_id FROM `{project}.sec_{env}.map_tenant_access`));",
+    )
+    policies = [POLICIES[0], tenant_policy]
+    r = FakeRunner(wh_cols=no_mapping, policies_present={("dim_store", POLICIES[0].name)})
+    assert go(r, tables=(DIM,), policies=policies) == "published"
+    created = [s for s in r.sqls if "ROW ACCESS POLICY" in s and s.startswith("CREATE")]
+    assert len(created) == 1 and "rls_tenant" not in created[0]
+
+
+def test_mapping_published_in_the_same_run_is_enough():
+    no_mapping = {k: v for k, v in COLS.items() if k != "map_tenant_access"}
+    go(FakeRunner(wh_cols=no_mapping), tables=(SEC, DIM))  # created before the policies in step 3
+
+
 def test_wh_table_with_tenant_id_must_be_tenant_scoped():
     unflagged = p.Table("dim_store", "dim", "wh", None, False)  # dim_store has tenant_id
     r = FakeRunner()

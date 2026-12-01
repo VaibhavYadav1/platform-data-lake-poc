@@ -31,7 +31,7 @@ main:
           - location: ${default(map.get(cfg, "location"), "us-central1")}
           - sql_instance: ${default(map.get(cfg, "sql_instance"), "poc-ops-db")}
           - stream_id: ${default(map.get(cfg, "stream_id"), "poc-cdc-stream")}
-          - scheduler_jobs: ${default(map.get(cfg, "scheduler_jobs"), ["poc-simulator", "poc-micro-batch-dev", "poc-micro-batch-int", "poc-watchdog"])}
+          - scheduler_jobs: ${default(map.get(cfg, "scheduler_jobs"), ["poc-simulator-tick", "poc-micro-batch-dev", "poc-micro-batch-int", "poc-watchdog"])}
           - wait_seconds: ${default(map.get(cfg, "wait_seconds"), 15)}
           - wait_polls: ${default(map.get(cfg, "wait_polls"), 40)}
           - stream_name: ${"projects/" + project_id + "/locations/" + location + "/streams/" + stream_id}
@@ -99,7 +99,7 @@ main:
         args:
           project_id: ${project_id}
           instance: ${sql_instance}
-          wanted: "STOPPED"
+          wanted_policy: "NEVER"
           max_polls: ${wait_polls}
           interval_s: ${wait_seconds}
     - log_done:
@@ -152,9 +152,12 @@ set_stream_state:
     - again:
         next: poll
 
-# Polls the instance until it reaches the wanted state, or raises after max_polls tries.
+# Polls the instance until its activation policy is the wanted one, or raises after max_polls tries.
+# The Cloud SQL API has no STOPPED state: a stopped instance reports state RUNNABLE with
+# settings.activationPolicy NEVER (only gcloud prints "STOPPED"). The instances.patch connector
+# call has already waited for the stop operation to finish.
 wait_for_sql_state:
-  params: [project_id, instance, wanted, max_polls, interval_s]
+  params: [project_id, instance, wanted_policy, max_polls, interval_s]
   steps:
     - init:
         assign:
@@ -167,10 +170,10 @@ wait_for_sql_state:
         result: inst
     - check:
         switch:
-          - condition: ${inst.state == wanted}
-            return: ${inst.state}
+          - condition: ${inst.settings.activationPolicy == wanted_policy}
+            return: ${inst.settings.activationPolicy}
           - condition: ${polls >= max_polls}
-            raise: ${"Timed out waiting for " + instance + " to be " + wanted + ", last state " + inst.state}
+            raise: ${"Timed out waiting for " + instance + " to have activation policy " + wanted_policy + ", last " + inst.settings.activationPolicy + " (state " + inst.state + ")"}
     - wait:
         call: sys.sleep
         args:

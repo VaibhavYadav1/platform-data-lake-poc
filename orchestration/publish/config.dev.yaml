@@ -6,6 +6,10 @@ environment: dev
 # writer must be in all_rows_principals or its own checks read nothing.
 all_rows_principals:
   - serviceAccount:sa-dwh-writer-dev@gks-datalake-poc2-dev.iam.gserviceaccount.com
+  # Security-suite runner (D5): its internal counts must see every row, or case 1 compares against 0.
+  - user:patilshreyash2112@gmail.com
+  # Dev team: to read the wh_dev tenant tables by hand (without this the tables look empty).
+  - user:yugensysvaibhav@gmail.com
   # - user:<internal analyst>   (add when D4 settles who may see every tenant)
 
 # Every tenant user and per-tenant application identity (D2 creates them in terraform/shared/security.tf).

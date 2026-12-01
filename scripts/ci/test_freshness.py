@@ -55,10 +55,14 @@ def test_every_measured_on_is_layer_dot_table():
 class FakeBigQuery:
     """Answers freshness_check's queries. ages maps a table name to minutes (None = no rows)."""
 
-    def __init__(self, ages):
+    def __init__(self, ages, missing=()):
         self.ages = ages
+        self.missing = set(missing)
         self.queries = []
         self.printed = []
+
+    def get_relation(self, database, schema, identifier):
+        return None if identifier in self.missing else object()
 
     def run_query(self, sql):
         self.queries.append(sql)
@@ -83,8 +87,8 @@ class FakeBigQuery:
         return type("R", (), {"rows": []})
 
 
-def render(ages):
-    fake = FakeBigQuery(ages)
+def render(ages, missing=()):
+    fake = FakeBigQuery(ages, missing)
     env = jinja2.Environment(extensions=["jinja2.ext.do"], undefined=jinja2.StrictUndefined)
     source = MACRO.read_text(encoding="utf-8") + "{{ freshness_check() }}"
     env.from_string(source).render(
@@ -92,6 +96,7 @@ def render(ages):
         target=type("T", (), {"name": "dev", "project": "proj"})(),
         invocation_id="inv-1",
         run_query=fake.run_query,
+        adapter=fake,
         ref=lambda name: f"`proj.build_dev.{name}`",
         print=lambda s: fake.printed.append(json.loads(s)) or "",
         tojson=json.dumps,
@@ -150,3 +155,10 @@ def test_every_entity_gets_a_row_in_freshness_result():
     inserts = [q for q in fake.queries if q.startswith("insert into `proj.ops_dev.freshness_result`")]
     assert len(inserts) == 6
     assert any(q.startswith("create table if not exists `proj.ops_dev.freshness_result`") for q in fake.queries)
+
+
+def test_a_missing_table_is_a_breach_and_does_not_stop_the_check():
+    fake = render({}, missing={"fct_case"})
+    assert breaches(fake)["case"]["table_missing"] is True
+    assert len(fake.printed) == 6  # every other entity was still checked
+    assert not any("fct_case" in q for q in fake.queries if q.startswith("select max("))

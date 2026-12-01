@@ -1,18 +1,21 @@
-"""Command line: python -m simulator seed|batch|crm-export. tick, probe and revoke/grant come with A7, A8, AT-25."""
+"""Command line: python -m simulator seed|batch|crm-export|case-events|wheel-seed|wheel-events|tick. probe comes with A8; grant, revoke and store-access-seed change g2.store_access (D3, D6, AT-25)."""
 
 import argparse
 import json
 import os
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .config import Settings
+from .config import LakeSettings, Settings
 from .crm_export import CRMExportError, CRMState, generate_export, upload_to_gcs, write_export_folder
 from .db import connect
-from .seed import SeedError, seed
-from .state import snapshot
+# seed, batches and state (which imports seed) are imported only by the commands that use them (below): they need
+# data-lake-schema, which the cloud image doesn't install (test_tick_does_not_need_data_lake_schema)
+from .store_access import run as run_store_access  # grant, revoke, store-access-seed (D3, D6, AT-25)
 
 EXPECTED = Path(__file__).resolve().parent / "expected"
+DEFAULT_PROJECT = "gks-datalake-poc2-dev"
 
 
 def expected_path(n):
@@ -42,6 +45,26 @@ def parse_args(argv):
     c.add_argument("--plant-issues", action="store_true", help="plant DQ issues for testing")
     c.add_argument("--seed", type=int, default=42, help="random seed for reproducibility")
     c.add_argument("--start-time", help="first export timestamp (YYYYMMDDTHHMMSSZ), default: now")
+
+    # Case events command (A7)
+    ce = sub.add_parser("case-events", help="publish case events to Pub/Sub (task A7)")
+    ce.add_argument("--topic", required=True, help="full topic path: projects/PROJECT/topics/TOPIC")
+    ce.add_argument("--count", type=int, default=5, help="number of events to publish (default: 5)")
+    ce.add_argument("--seed", type=int, help="random seed for reproducibility")
+
+    # Wheel seed command (A9)
+    w = sub.add_parser("wheel-seed", help="seed sim_g2_datalake.wheel from the active G2 stores (task A9)")
+    w.add_argument("--seed", type=int, default=42, help="random seed for reproducibility")
+    w.add_argument("--reset", action="store_true", help="replace existing wheel rows")
+
+    # Wheel events command (A9)
+    e = sub.add_parser("wheel-events", help="append one tick of sim_g2_datalake.wheel_event rows by load job (task A9)")
+    e.add_argument("--rate", type=float, default=1.0, help="multiplier on the 50-200 rows per tick (RATE)")
+    e.add_argument("--seed", type=int, default=None, help="random seed (default: random)")
+
+    # Tick command (A8)
+    t = sub.add_parser("tick", help="run one continuous-mode tick (task A8)")
+    t.add_argument("--rate", type=float, help="rate multiplier (default: from RATE env var, or 1.0)")
 
     for name, verb in (("grant", "add"), ("revoke", "remove")):
         a = sub.add_parser(name, help=f"{verb} one g2.store_access row: this principal may see this CRM account (D3, D6)")
@@ -118,6 +141,49 @@ def main(argv=None):
             traceback.print_exc()
             return 1
 
+    # Case events command (A7)
+    if args.command == "case-events":
+        try:
+            from .case_events import publish_case_events
+
+            rng = random.Random(args.seed) if args.seed else random.Random()
+            print(f"Publishing {args.count} case events to {args.topic}")
+            
+            count = publish_case_events(args.topic, args.count, rng)
+            
+            print(f"✅ Published {count} messages successfully")
+            if count > args.count:
+                print(f"   (includes {count - args.count} duplicates for DQ35 testing)")
+            return 0
+
+        except ImportError as e:
+            print(f"error: google-cloud-pubsub not installed: {e}")
+            return 1
+        except Exception as e:
+            print(f"error: {e}")
+            import traceback
+            traceback.print_exc()
+            return 1
+
+    # sim_g2_datalake commands (A9): BigQuery settings come from G2DL_PROJECT/GCP_PROJECT, G2DL_DATASET, G2DL_LOCATION
+    if args.command in ("wheel-seed", "wheel-events"):
+        from . import wheel_writer
+        lake = LakeSettings.from_env()
+        print(f"Lake: {lake.describe()}")
+        try:
+            if args.command == "wheel-events":
+                print(f"appended {wheel_writer.append_events(lake, args.rate, args.seed)} wheel_event rows")
+                return 0
+            # wheel-seed: fetch active stores from raw_g2 (BigQuery), not PostgreSQL
+            print(f"Reading active stores from {lake.raw_g2_project}.{lake.raw_g2_dataset}.g2_stores...")
+            stores = wheel_writer.active_store_ids(lake)
+            print(f"loaded {wheel_writer.seed_wheels(lake, stores, args.seed, args.reset)} wheel rows "
+                  f"for {len(stores)} active stores")
+            return 0
+        except wheel_writer.WheelWriterError as e:
+            print(f"error: {e}")
+            return 1
+
     if args.command == "tick":
         return run_tick_command(args)
 
@@ -175,10 +241,19 @@ def run_tick_command(args, env=None):
     rate = args.rate if args.rate is not None else float(env.get("RATE", "1.0"))
     settings = Settings.from_env(env)
     print(f"G2: {settings.describe()}")
+    
+    # Get lake settings if G2DL_PROJECT is set
+    g2dl_project = env.get("G2DL_PROJECT") or None
+    g2dl_dataset = env.get("G2DL_DATASET") or None
+    if g2dl_project:
+        lake = LakeSettings.from_env(env)
+        print(f"Lake: {lake.describe()}")
+    
     try:
         with connect(settings) as conn:
             result = run_tick(conn, rate=rate, case_topic=env.get("CASE_TOPIC") or None,
-                              g2dl_project=env.get("G2DL_PROJECT") or None, crm_bucket=env.get("CRM_BUCKET") or None,
+                              g2dl_project=g2dl_project, g2dl_dataset=g2dl_dataset,
+                              crm_bucket=env.get("CRM_BUCKET") or None,
                               crm_prefix=env.get("CRM_PREFIX", "crm"))
     except TickError as e:
         print(f"error: {e}")

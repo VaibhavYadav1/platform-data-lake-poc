@@ -347,7 +347,8 @@ def build_transaction_sql(cfg: Config, plans: list[TablePlan]) -> tuple[str, dic
 
 def policy_names_present(runner, cfg: Config, layer: str) -> set[tuple[str, str]]:
     rows = runner.query(
-        f"SELECT table_name, policy_name FROM `{cfg.project}.{cfg.ds(layer)}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES"
+        "SELECT table_name, row_access_policy_name AS policy_name "
+        f"FROM `{cfg.project}.{cfg.ds(layer)}`.INFORMATION_SCHEMA.ROW_ACCESS_POLICIES"
     )
     return {(r["table_name"], r["policy_name"]) for r in rows}
 
@@ -439,6 +440,19 @@ def publish(
             plan.dates = changed_partitions(runner, cfg, t, plan.date_type, invocation_id, publish_all)
         plans.append(plan)
         log("PLANNED", table=t.name, partitions=len(plan.dates) if t.is_fact else None)
+
+    # TEMPORARY: the tenant policy reads sec_<env>.map_tenant_access. While that table does not exist (its source
+    # g2_store_access is not available yet), CREATE ROW ACCESS POLICY would fail with a 404. Skip every policy
+    # that reads it, for both the set-up and the post-publish check, and carry on with the others. The tenant
+    # tables then have only the all-rows policy, so tenant principals see zero rows (fails closed). Once the
+    # table exists or is published in the same run, this does nothing.
+    if policies and any(p.table.tenant_scoped for p in plans):
+        mapping_planned = any(p.table.name == "map_tenant_access" and p.table.dataset == "sec" for p in plans)
+        if not mapping_planned and not get_columns(runner, cfg, "sec", "map_tenant_access"):
+            skipped = [pol.name for pol in policies if "map_tenant_access" in pol.template]
+            if skipped:
+                log("POLICIES_SKIPPED", "WARNING", policies=skipped, reason=f"{cfg.ds('sec')}.map_tenant_access missing")
+                policies = [pol for pol in policies if pol.name not in skipped]
 
     # Step 3: set-up, outside the transaction
     if dry_run:

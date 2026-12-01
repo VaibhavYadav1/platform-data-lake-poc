@@ -97,3 +97,11 @@ def test_run_returns_exit_codes():
     assert sa.run(conn, "revoke", A, "ACC00001", log=out.append) == 0
     assert out == [f"granted: {A} -> ACC00001", f"revoked: {A} -> ACC00001", f"nothing to revoke: {A} -> ACC00001"]
     assert sa.run(conn, "grant", "bad", "ACC00001", log=out.append) == 1
+
+
+def test_cli_wires_the_real_store_access_commands():
+    """A merge once replaced the wiring with a 'not yet implemented' stub; the CLI must call store_access.run."""
+    import pytest
+    cli = pytest.importorskip("simulator.cli", reason="simulator.cli needs the private data_lake_schema package")
+    from simulator import store_access
+    assert cli.run_store_access is store_access.run
