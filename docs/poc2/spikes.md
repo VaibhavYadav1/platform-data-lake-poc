@@ -93,3 +93,10 @@ _To be written by Dev 1._
 ## Spike 6: one transaction over about 20 tables (Dev 4)
 
 _To be written by Dev 4._
+
+---
+
+## A9 note: `sim_g2_datalake` in the main project (guide §12.5)
+
+- **Decision/setup:** A separate GCP project was not provisioned for `sim_g2_datalake`, so the dataset (`wheel`, `wheel_event`, `derived_alert`) sits in the main POC 2 project (`gks-datalake-poc2-dev`) alongside `raw_g2`.
+- **Consequence:** `G2DL_PROJECT` defaults to the main project (`terraform/shared/simulator.tf`). The BigQuery Data Transfer Service hourly scheduled query (`module.sim_g2_datalake`) and all dbt source reads work within the single project, and **cross-project BigQuery read (`AT-33` / multi-project `G2DL_PROJECT`) remains untested** in POC 2 unless a second project is added later.
