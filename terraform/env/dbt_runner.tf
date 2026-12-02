@@ -62,3 +62,11 @@ resource "google_cloud_run_v2_job" "dbt_runner" {
     ]
   }
 }
+
+# E3: allow sa-dwh-writer-<env> to archive run_results.json and manifest.json after each run.
+resource "google_storage_bucket_iam_member" "dbt_artifacts_writer" {
+  bucket = "${var.project_id}-dbt-artifacts"
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:sa-dwh-writer-${var.env}@${var.project_id}.iam.gserviceaccount.com"
+}
+

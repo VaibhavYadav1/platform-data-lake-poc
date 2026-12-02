@@ -753,7 +753,7 @@ gcloud logging read 'severity=ERROR AND (
 
 ### 7.6 dbt Artifacts
 
-**After each run, `entrypoint.sh` (E3, not written yet) copies the dbt artifacts to GCS:**
+**After each run, `dbt/entrypoint.sh` (via `orchestration/publish/upload_artifacts.py`) copies the dbt artifacts to GCS:**
 ```bash
 # List recent runs
 gsutil ls gs://<project>-dbt-artifacts/dev/
