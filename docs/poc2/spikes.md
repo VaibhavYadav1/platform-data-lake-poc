@@ -83,8 +83,35 @@ the internal analyst get masked reader. `sa-crm-loader` and Datastream need no f
 
 ## Spike 4: native materialized views over row-policy tables (Dev 1)
 
-_To be written by Dev 1._ POC D depends on the answer: until it is in, the native views
-(`mv_alert_trend_daily`, `mv_cart_count_daily`) must not be tenant-facing.
+**Question:** can we create a native materialized view on a table with row policies, or with
+`require_partition_filter`? What does a tenant see when querying it?
+
+**Status:** ⏳ PENDING EXECUTION
+
+**Why this matters:** 
+- Plan C11 requires two native materialized views: `mv_alert_trend_daily` and `mv_cart_count_daily`
+- Both would be created over tables with row access policies (`fct_alert`, `fct_wheel_event`)
+- If tenants see all rows through the view (bypassing policies), it's a critical security issue
+- If the view creation fails, we use dbt tables instead (acceptable fallback)
+
+**Test plan:**
+1. Create a table with row policies in a test dataset
+2. Create a native materialized view over it
+3. Query the view as a tenant identity
+4. Expected: tenant sees only their rows (policies apply through the view)
+5. Alternative: view creation fails or tenants see all rows → use dbt tables as fallback
+
+**Current state:** 
+- Native view SQL exists in `orchestration/publish/objects/`
+- Views are **disabled** in `tables.yaml` line 59 (`objects: []`)
+- Comment explains: waiting for spike 4 to prove tenant isolation
+- Both views work as dbt tables in `build_dev` for internal use
+
+**Decision needed:**
+- ✅ If spike passes → enable in tables.yaml, verify in AT-34
+- ❌ If spike fails → document fallback, benchmark dbt tables only, update AT-34
+
+**To be completed by:** Dev 1
 
 ## Spike 5: `CREATE TABLE ... LIKE` options (Dev 1)
 
