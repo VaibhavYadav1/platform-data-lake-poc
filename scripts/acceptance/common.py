@@ -12,8 +12,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import psycopg
-
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_PROJECT = "gks-datalake-poc2-dev"
 DEFAULT_LOCATION = "us-central1"
@@ -72,6 +70,8 @@ def pg_scalar(
     password: str | None = None,
 ) -> Any:
     """Execute SQL against G2 Cloud SQL (via proxy) and return first scalar."""
+    import psycopg
+
     pwd = password if password is not None else secret("poc-ops-db-simulator", project=project)
     with psycopg.connect(host=host, port=port, dbname=db, user="simulator_user", password=pwd, connect_timeout=10) as conn:
         with conn.cursor() as cur:
