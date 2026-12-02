@@ -207,12 +207,31 @@ def upsert_comment(repo: str, pr: str, body: str, token: str, call=github) -> st
     return "created"
 
 
+def find_pr(repo: str, sha: str, token: str, call=github) -> str:
+    """Number of the open pull request whose head is commit `sha`, or "" if none or GitHub can't say.
+
+    Cloud Build's GitHub (1st gen) pull request trigger left _PR_NUMBER at the pipeline's default "0" (build
+    dddc0601, 2026-12-01), so the PR is looked up from the commit instead.
+    """
+    if not sha:
+        return ""
+    try:
+        pulls = call("GET", f"{API}/repos/{repo}/commits/{sha}/pulls", token) or []
+    except (urllib.error.URLError, ValueError):
+        return ""
+    open_prs = [p for p in pulls if p.get("state") == "open"]
+    exact = [p for p in open_prs if (p.get("head") or {}).get("sha") == sha]
+    pick = (exact or open_prs or [None])[0]
+    return str(pick["number"]) if pick else ""
+
+
 def main(argv: list[str] | None = None, call=github) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--plans-dir", type=Path, required=True)
     p.add_argument("--repo", required=True, help="owner/name")
-    p.add_argument("--pr", required=True, help="pull request number")
+    p.add_argument("--pr", required=True, help="pull request number; 0 or empty = look it up from --sha")
     p.add_argument("--commit", required=True)
+    p.add_argument("--sha", default="", help="full commit SHA, used to find the pull request when --pr is 0")
     p.add_argument("--build-url", required=True)
     args = p.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # emoji in the body; a Windows console defaults to cp1252
@@ -222,6 +241,9 @@ def main(argv: list[str] | None = None, call=github) -> int:
     fmt_ok = (args.plans_dir / "fmt.rc").exists() and (args.plans_dir / "fmt.rc").read_text().strip() == "0"
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token and args.pr in ("", "0"):
+        args.pr = find_pr(args.repo, args.sha, token, call)
+        print(f"Pull request found from commit {args.sha[:7]}: #{args.pr or 'none'}")
     if not token or args.pr in ("", "0"):
         print(build_body(results, args.commit, args.build_url, fmt_ok))
         print("\nNOT POSTED: no GitHub token (secret github-pr-comment-token has no version yet) or no pull request "

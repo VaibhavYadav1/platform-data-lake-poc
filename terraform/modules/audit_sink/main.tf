@@ -36,10 +36,13 @@ resource "google_bigquery_dataset_iam_member" "sink_writer" {
 }
 
 # Data access logs for IAM Credentials: generateAccessToken calls (impersonation attempts).
+# GCP rejects an audit config for iamcredentials.googleapis.com ("does not support service level
+# configuration"): its data access logs are switched on through the IAM API. The entries still carry
+# serviceName "iamcredentials.googleapis.com", so the sink filter above is unchanged.
 resource "google_project_iam_audit_config" "iamcredentials" {
   count   = var.enable_iamcredentials_data_access_logs ? 1 : 0
   project = var.project_id
-  service = "iamcredentials.googleapis.com"
+  service = "iam.googleapis.com"
 
   audit_log_config {
     log_type = "ADMIN_READ"

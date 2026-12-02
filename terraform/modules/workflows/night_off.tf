@@ -70,6 +70,12 @@ resource "google_cloud_scheduler_job" "night_off" {
       service_account_email = var.orchestrator_service_account_email
     }
   }
+
+  # var.schedule_paused only sets the state at creation. Afterwards the job is paused and resumed with gcloud, and
+  # Terraform (including poc-infra-apply on every merge) leaves it as it is (2026-12-01: an apply re-paused it).
+  lifecycle {
+    ignore_changes = [paused]
+  }
 }
 
 resource "google_cloud_scheduler_job" "morning_on" {
@@ -90,6 +96,11 @@ resource "google_cloud_scheduler_job" "morning_on" {
     oauth_token {
       service_account_email = var.orchestrator_service_account_email
     }
+  }
+
+  # Same as night_off: paused and resumed with gcloud, not by Terraform.
+  lifecycle {
+    ignore_changes = [paused]
   }
 }
 

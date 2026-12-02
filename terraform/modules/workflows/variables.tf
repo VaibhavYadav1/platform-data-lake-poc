@@ -35,7 +35,7 @@ variable "morning_on_schedule" {
 }
 
 variable "schedule_paused" {
-  description = "Create the night-off and morning-on scheduler jobs paused. Run each workflow by hand once, then set this to false."
+  description = "Create the night-off and morning-on scheduler jobs paused. Only used when a job is created: Terraform ignores `paused` afterwards (ignore_changes), so pause and resume them with gcloud."
   type        = bool
   default     = true
 }

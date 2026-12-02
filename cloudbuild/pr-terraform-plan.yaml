@@ -18,7 +18,7 @@
 #   gcloud builds submit --config cloudbuild/pr-terraform-plan.yaml --substitutions=_PR_NUMBER=0 .
 
 substitutions:
-  _PR_NUMBER: "0" # filled in by Cloud Build for pull request triggers
+  _PR_NUMBER: "0" # meant to be filled in by Cloud Build, but arrived as "0"; the script then finds the PR from $COMMIT_SHA
   _GITHUB_REPO: VaibhavYadav1/platform-data-lake-poc
   _TOKEN_SECRET: github-pr-comment-token
   _TF_IMAGE: hashicorp/terraform:1.17
@@ -131,6 +131,7 @@ steps:
           --repo=${_GITHUB_REPO} \
           --pr=${_PR_NUMBER} \
           --commit=$SHORT_SHA \
+          --sha=$COMMIT_SHA \
           --build-url="https://console.cloud.google.com/cloud-build/builds/$BUILD_ID?project=$PROJECT_ID"
 
   # The check's verdict: red if formatting is off or any plan failed. A plan WITH changes is green: changes are what a
