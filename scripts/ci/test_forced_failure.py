@@ -76,12 +76,14 @@ def test_dbt_vars_become_dash_dash_vars_on_the_build(doc):
 
 
 def test_only_the_build_step_receives_the_vars(doc):
-    for name in ("freshness_src", "freshness"):
-        text = yaml.safe_dump(step(doc, name))
-        assert "build_args" not in text and "dbt_vars" not in text
+    entrypoint = (ROOT / "dbt" / "entrypoint.sh").read_text(encoding="utf-8")
+    for line in entrypoint.splitlines():
+        if "dbt source freshness" in line or "dbt run-operation freshness_check" in line:
+            assert "$@" not in line
+    assert 'dbt build --exclude tag:daily --target "$TARGET" "$@"' in entrypoint
     assert step(doc, "build_publish")["args"]["job_args"] == "${build_args}"
 
 
 def test_the_arguments_are_prepared_just_before_the_build(doc):
     names = [next(iter(s)) for s in doc["main"]["steps"]]
-    assert names.index("freshness_src") < names.index("prepare_build_args") < names.index("add_dbt_vars") < names.index("build_publish")
+    assert names.index("evaluate_freshness_gate") < names.index("prepare_build_args") < names.index("add_dbt_vars") < names.index("prepare_build_env") < names.index("build_publish")

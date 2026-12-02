@@ -1,19 +1,19 @@
 # poc-micro-batch-<env> (E4): one pipeline cycle.
 #
-#   init -> ensure_log_table -> single_run -> load_crm -> freshness_src -> build_publish -> freshness
+#   init -> ensure_log_table -> single_run -> load_crm -> check_freshness_gate -> build_publish -> log_freshness
 #
 # Every step writes a row to ops_<env>.pipeline_run_steps (status, error, started_at, finished_at),
 # so the run time of each step is measurable (the whole cycle must stay under 4 minutes).
 #
-# The dbt work runs in the Cloud Run job poc-dbt-runner-<env> (E3): `microbatch` is dbt build and,
-# only if dbt exited 0, publish.py (E5). The job has max_retries = 0; this workflow decides what a
-# failure means:
+# All dbt work (source freshness, dbt build + publish.py, and freshness_check) runs inside ONE
+# poc-dbt-runner-<env> Cloud Run job execution (`microbatch` with RUN_SOURCE_FRESHNESS and
+# RUN_FRESHNESS_CHECK env overrides) to eliminate repeated container cold starts, polling, and
+# triple dbt parsing:
 #   - load_crm: the loader (poc-crm-loader) gets its bucket and project as command-line arguments. It exits 0 when it
 #     HOLDS an export (change-size guard, DQ42): later exports wait behind the held one, the workflow goes on, and dbt
 #     builds from what was loaded last. It exits 1 when an export FAILED: the workflow stops here and dbt does not run.
-#   - load_crm, build_publish, freshness: a failure fails the workflow (so the "failed poc-*
-#     workflow" alert fires), after the failed step is logged;
-#   - freshness_src: warn only. A stale source is reported, it does not stop the build.
+#   - build_publish: runs dbt source freshness (warn-only inside entrypoint.sh), dbt build, publish.py, and
+#     (when freshness gate is open) freshness_check. Any non-zero exit fails the workflow after logging.
 #
 # single_run: if an older execution of this workflow is still ACTIVE, this one logs SKIPPED and
 # returns. The oldest active execution always runs, so two overlapping runs never both skip.
@@ -149,6 +149,7 @@ main:
                     ctx: ${ctx}
                     job: ${crm_job}
                     job_args: ${["--bucket", crm_bucket, "--prefix", crm_prefix, "--project", project_id]}
+                    job_env: null
                     timeout: ${crm_timeout_seconds}
                     step_order: 2
                     step: "load_crm"
@@ -166,51 +167,19 @@ main:
                     error: "run_crm_loader is false"
                     started: ${sys.now()}
 
-    # ---- freshness_src: warn only -----------------------------------------------------------
-    - freshness_src:
-        call: run_job
-        args:
-          ctx: ${ctx}
-          job: ${dbt_job}
-          job_args: ["dbt", "source", "freshness", "--target", "${env_name}"]
-          timeout: ${dbt_timeout_seconds}
-          step_order: 3
-          step: "freshness_src"
-          warn_only: true
-
-    # ---- build_publish: dbt build, then publish.py if dbt exited 0 --------------------------
-    # E11 passes dbt_vars to force a failure in the middle of the build. entrypoint.sh hands the
-    # extra arguments to `dbt build`. Only this step gets them: source freshness and the freshness
-    # check are separate dbt calls.
-    - prepare_build_args:
-        assign:
-          - build_args: ["microbatch"]
-    - add_dbt_vars:
-        switch:
-          - condition: ${dbt_vars != null}
-            assign:
-              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
-    - build_publish:
-        call: run_job
-        args:
-          ctx: ${ctx}
-          job: ${dbt_job}
-          job_args: ${build_args}
-          timeout: ${dbt_timeout_seconds}
-          step_order: 4
-          step: "build_publish"
-          warn_only: false
-
-    # ---- freshness: runs only when the last successful check is older than the threshold ----
+    # ---- freshness gate: decide before launching the dbt container --------------------------
     # Same 8 minutes as the watchdog (freshness_threshold_seconds). Any problem reading the last check time
     # means "run it": a check that runs too often is harmless, one that never runs is not.
-    - freshness:
+    - freshness_gate:
+        assign:
+          - seconds_since_last: null
+          - should_run_freshness: false
+    - evaluate_freshness_gate:
         switch:
           - condition: ${run_freshness}
             steps:
               - init_freshness_gate:
                   assign:
-                    - seconds_since_last: null
                     - should_run_freshness: true
               - check_last_freshness:
                   try:
@@ -242,32 +211,64 @@ main:
                           args:
                             severity: WARNING
                             text: '${"Could not read the last freshness check time, running the check: " + default(map.get(query_err, "message"), "unknown error")}'
-              - decide_freshness:
-                  switch:
-                    - condition: ${should_run_freshness}
-                      steps:
-                        - run_freshness_check:
-                            call: run_job
-                            args:
-                              ctx: ${ctx}
-                              job: ${dbt_job}
-                              job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
-                              timeout: ${dbt_timeout_seconds}
-                              step_order: 5
-                              step: "freshness"
-                              warn_only: false
-                    - condition: true
-                      steps:
-                        - log_freshness_throttled:
-                            call: log_step
-                            args:
-                              ctx: ${ctx}
-                              step_order: 5
-                              step: "freshness"
-                              entity: ${dbt_job}
-                              status: "SKIPPED"
-                              error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
-                              started: ${sys.now()}
+
+    # ---- build_publish: source freshness (warn-only), dbt build, publish.py, freshness_check ----
+    # E11 passes dbt_vars to force a failure in the middle of the build. entrypoint.sh hands the
+    # extra arguments to `dbt build` only: source freshness and freshness_check do not receive them.
+    - prepare_build_args:
+        assign:
+          - build_args: ["microbatch"]
+    - add_dbt_vars:
+        switch:
+          - condition: ${dbt_vars != null}
+            assign:
+              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
+    - prepare_build_env:
+        assign:
+          - build_env:
+              - name: RUN_SOURCE_FRESHNESS
+                value: "true"
+              - name: RUN_FRESHNESS_CHECK
+                value: ${if(should_run_freshness, "true", "false")}
+    - build_publish:
+        call: run_job
+        args:
+          ctx: ${ctx}
+          job: ${dbt_job}
+          job_args: ${build_args}
+          job_env: ${build_env}
+          timeout: ${dbt_timeout_seconds}
+          step_order: 4
+          step: "build_publish"
+          warn_only: false
+
+    # Record freshness step status so the throttle query (`step = 'freshness' AND status = 'SUCCESS'`) stays accurate.
+    - freshness:
+        switch:
+          - condition: ${should_run_freshness}
+            steps:
+              - log_freshness_included:
+                  call: log_step
+                  args:
+                    ctx: ${ctx}
+                    step_order: 5
+                    step: "freshness"
+                    entity: ${dbt_job}
+                    status: "SUCCESS"
+                    error: null
+                    started: ${sys.now()}
+          - condition: ${run_freshness}
+            steps:
+              - log_freshness_throttled:
+                  call: log_step
+                  args:
+                    ctx: ${ctx}
+                    step_order: 5
+                    step: "freshness"
+                    entity: ${dbt_job}
+                    status: "SKIPPED"
+                    error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
+                    started: ${sys.now()}
           - condition: true
             steps:
               - log_freshness_disabled:
@@ -306,7 +307,7 @@ main:
 # FAILED and the error is raised, which fails the workflow.
 # =================================================================
 run_job:
-  params: [ctx, job, job_args, timeout, step_order, step, warn_only]
+  params: [ctx, job, job_args, job_env, timeout, step_order, step, warn_only]
   steps:
     - start:
         assign:
@@ -314,12 +315,25 @@ run_job:
           - run_body: {}
     - add_overrides:
         switch:
+          - condition: ${job_args != null and job_env != null}
+            assign:
+              - run_body:
+                  overrides:
+                    containerOverrides:
+                      - args: ${job_args}
+                        env: ${job_env}
           - condition: ${job_args != null}
             assign:
               - run_body:
                   overrides:
                     containerOverrides:
                       - args: ${job_args}
+          - condition: ${job_env != null}
+            assign:
+              - run_body:
+                  overrides:
+                    containerOverrides:
+                      - env: ${job_env}
     - run:
         try:
           call: googleapis.run.v2.projects.locations.jobs.run

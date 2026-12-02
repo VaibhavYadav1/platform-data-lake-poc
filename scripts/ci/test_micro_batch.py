@@ -10,11 +10,17 @@ import pytest
 import yaml
 
 FILE = Path(__file__).resolve().parents[2] / "orchestration" / "micro_batch.workflow.yaml"
+ENTRYPOINT = Path(__file__).resolve().parents[2] / "dbt" / "entrypoint.sh"
 
 
 @pytest.fixture(scope="module")
 def doc():
     return yaml.safe_load(FILE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def entrypoint_text():
+    return ENTRYPOINT.read_text(encoding="utf-8")
 
 
 def steps_of(workflow):
@@ -51,7 +57,7 @@ def main_step(doc, name):
 
 
 def test_plan_step_order(doc):
-    order = ["init", "ensure_log_table", "single_run", "load_crm", "freshness_src", "build_publish", "freshness"]
+    order = ["init", "ensure_log_table", "single_run", "load_crm", "evaluate_freshness_gate", "build_publish", "freshness"]
     names = [name_of(s) for s in steps_of(doc["main"])]
     positions = [names.index(s) for s in order]
     assert positions == sorted(positions), names
@@ -61,33 +67,43 @@ def test_build_publish_runs_microbatch_and_fails_the_workflow(doc):
     step = main_step(doc, "build_publish")
     assert step["call"] == "run_job"
     assert step["args"]["job_args"] == "${build_args}"
+    assert step["args"]["job_env"] == "${build_env}"
     assert main_step(doc, "prepare_build_args")["assign"] == [{"build_args": ["microbatch"]}]
     assert step["args"]["warn_only"] is False
+    # Only one dbt Cloud Run job invocation per micro-batch cycle (load_crm + build_publish = 2 run_job calls)
+    calls = [n for n in walk(doc["main"]) if isinstance(n, dict) and n.get("call") == "run_job"]
+    assert len(calls) == 2
 
 
-def test_source_freshness_is_warn_only(doc):
-    step = main_step(doc, "freshness_src")
-    assert step["args"]["job_args"][:3] == ["dbt", "source", "freshness"]
-    assert step["args"]["warn_only"] is True
+def test_source_freshness_is_warn_only(doc, entrypoint_text):
+    env_vars = {item["name"]: item["value"] for item in main_step(doc, "prepare_build_env")["assign"][0]["build_env"]}
+    assert env_vars["RUN_SOURCE_FRESHNESS"] == "true"
+    assert "RUN_SOURCE_FRESHNESS" in entrypoint_text
+    assert "dbt source freshness --target \"$TARGET\" ||" in entrypoint_text
 
 
-def test_freshness_check_runs_after_publish_with_run_operation(doc):
+def test_freshness_check_runs_after_publish_with_run_operation(doc, entrypoint_text):
     names = [name_of(s) for s in steps_of(doc["main"])]
     assert names.index("freshness") > names.index("build_publish")
-    gate = named(main_step(doc, "freshness")["switch"][0]["steps"], "decide_freshness")
-    inner = named(gate["switch"][0]["steps"], "run_freshness_check")
-    assert inner["args"]["job_args"][:3] == ["dbt", "run-operation", "freshness_check"]
+    env_vars = {item["name"]: item["value"] for item in main_step(doc, "prepare_build_env")["assign"][0]["build_env"]}
+    assert env_vars["RUN_FRESHNESS_CHECK"] == '${if(should_run_freshness, "true", "false")}'
+    assert "RUN_FRESHNESS_CHECK" in entrypoint_text
+    assert 'dbt run-operation freshness_check --target "$TARGET"' in entrypoint_text
+    assert entrypoint_text.index("publish.py") < entrypoint_text.index("freshness_check")
 
 
 def test_freshness_check_is_throttled_by_the_last_successful_check(doc):
-    steps = main_step(doc, "freshness")["switch"][0]["steps"]
+    steps = main_step(doc, "evaluate_freshness_gate")["switch"][0]["steps"]
     gate = named(steps, "check_last_freshness")
     query = named(gate["try"]["steps"], "query_last_check")["args"]["body"]["query"]
     assert "step = 'freshness' AND status = 'SUCCESS'" in query
-    skipped = named(named(steps, "decide_freshness")["switch"][1]["steps"], "log_freshness_throttled")
+    freshness_cases = main_step(doc, "freshness")["switch"]
+    included = named(freshness_cases[0]["steps"], "log_freshness_included")
+    assert included["args"]["status"] == "SUCCESS"
+    skipped = named(freshness_cases[1]["steps"], "log_freshness_throttled")
     assert skipped["args"]["status"] == "SKIPPED"
     # a failed lookup must run the check, never skip it
-    assert named(steps, "init_freshness_gate")["assign"][1] == {"should_run_freshness": True}
+    assert named(steps, "init_freshness_gate")["assign"][0] == {"should_run_freshness": True}
 
 
 def named(steps, name):
