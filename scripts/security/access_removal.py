@@ -4,7 +4,7 @@ and come back after `simulator grant`.
     python scripts/security/access_removal.py [--principal EMAIL] [--account ACC00001] [--timeout-minutes 20]
 
 Needs: the micro-batch running (E4), the simulator's G2 connection settings in the environment, and the runner
-holding token creator on sa-tenant-a-user. Exit 0 when both steps pass, 1 otherwise.
+holding token creator on sa-app-tenant-a. Exit 0 when both steps pass, 1 otherwise.
 """
 from __future__ import annotations
 
@@ -65,13 +65,15 @@ def run_test(cfg: Config, count, revoke, grant, principal: str, timeout_s: float
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--principal", help="default: sa-tenant-a-user of the project")
+    # Not sa-tenant-a-user: it also holds ACC00002, a child of ACC00001, so revoking ACC00001 alone leaves it
+    # every tenant A row and the test fails. sa-app-tenant-a has exactly one grant (ACC00001).
+    ap.add_argument("--principal", help="default: sa-app-tenant-a of the project (its only grant is tenant A)")
     ap.add_argument("--account", help="default: tenant A (TENANT_A, ACC00001)")
     ap.add_argument("--timeout-minutes", type=float, default=20)
     ap.add_argument("--every-seconds", type=float, default=60)
     args = ap.parse_args(argv)
     cfg = Config.from_env()
-    principal = args.principal or cfg.sa("sa-tenant-a-user")
+    principal = args.principal or cfg.sa("sa-app-tenant-a")
     account = args.account or cfg.tenants["A"]
     run_id, run_at = new_run_id(), dt.datetime.now(dt.timezone.utc)
     runner = BigQueryRunner(cfg, run_id)

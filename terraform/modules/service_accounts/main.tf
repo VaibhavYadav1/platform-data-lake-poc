@@ -41,7 +41,8 @@ locals {
   reader_accounts = ["sa-tenant-a-user", "sa-tenant-b-user", "sa-app-tenant-a", "sa-app-tenant-b"]
 
   # Who the security-suite runner may impersonate: every test reader, never a writer.
-  impersonable_by_runner = concat(local.reader_accounts, ["sa-pii-probe"])
+  # sa-test-app too: D5 case 4 checks, as sa-test-app, that it reaches the two app identities (and D7 runs as it).
+  impersonable_by_runner = concat(local.reader_accounts, ["sa-pii-probe", "sa-test-app"])
 
   writer_rls_permissions = [
     "bigquery.rowAccessPolicies.create",
