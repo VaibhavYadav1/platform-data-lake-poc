@@ -1,4 +1,5 @@
 -- D8 evidence queries for the security report (AT-27): every blocked attempt, twice (audit log + job).
+-- The log sink exports the payload as protopayload_auditlog (BigQuery sink naming), not protoPayload.
 -- Replace {project} and {env}; parameters: @run_id (from ops_{env}.security_test_result), @start, @end (TIMESTAMP).
 --
 -- The sink (Terraform audit_sink, sink poc-bq-audit, use_partitioned_tables) creates its tables on the first
@@ -10,21 +11,28 @@
 
 
 -- (a) Every refused call in the window, from the audit logs. status.code 7 = PERMISSION_DENIED.
-SELECT
-  timestamp,
-  protoPayload.authenticationInfo.principalEmail AS principal,
-  protoPayload.serviceName                      AS service,
-  protoPayload.methodName                       AS method,
-  protoPayload.resourceName                     AS resource,
-  protoPayload.status.message                   AS message,
-  REGEXP_EXTRACT(protoPayload.resourceName, r'jobs/([^/]+)$') AS job_id
-FROM (
-  SELECT timestamp, protoPayload FROM `{project}.audit_logs.cloudaudit_googleapis_com_data_access`
+--     The two tables' protopayload_auditlog structs differ, so each side selects its fields before the UNION.
+WITH refused AS (
+  SELECT timestamp,
+         protopayload_auditlog.authenticationInfo.principalEmail AS principal,
+         protopayload_auditlog.serviceName                       AS service,
+         protopayload_auditlog.methodName                        AS method,
+         protopayload_auditlog.resourceName                      AS resource,
+         protopayload_auditlog.status.message                    AS message
+  FROM `{project}.audit_logs.cloudaudit_googleapis_com_data_access`
+  WHERE timestamp BETWEEN @start AND @end AND protopayload_auditlog.status.code = 7
   UNION ALL
-  SELECT timestamp, protoPayload FROM `{project}.audit_logs.cloudaudit_googleapis_com_activity`
+  SELECT timestamp,
+         protopayload_auditlog.authenticationInfo.principalEmail,
+         protopayload_auditlog.serviceName,
+         protopayload_auditlog.methodName,
+         protopayload_auditlog.resourceName,
+         protopayload_auditlog.status.message
+  FROM `{project}.audit_logs.cloudaudit_googleapis_com_activity`
+  WHERE timestamp BETWEEN @start AND @end AND protopayload_auditlog.status.code = 7
 )
-WHERE timestamp BETWEEN @start AND @end
-  AND protoPayload.status.code = 7
+SELECT *, REGEXP_EXTRACT(resource, r'jobs/([^/]+)$') AS job_id
+FROM refused
 ORDER BY timestamp;
 
 
@@ -45,14 +53,14 @@ ORDER BY r.case_no, r.identity, r.target;
 -- (c) Case 4: refused token requests for the writer (impersonation attempts).
 SELECT
   timestamp,
-  protoPayload.authenticationInfo.principalEmail AS caller,
-  protoPayload.resourceName                     AS target_service_account,
-  protoPayload.status.message                   AS message
+  protopayload_auditlog.authenticationInfo.principalEmail AS caller,
+  protopayload_auditlog.resourceName                     AS target_service_account,
+  protopayload_auditlog.status.message                   AS message
 FROM `{project}.audit_logs.cloudaudit_googleapis_com_data_access`
 WHERE timestamp BETWEEN @start AND @end
-  AND protoPayload.serviceName = 'iamcredentials.googleapis.com'
-  AND protoPayload.methodName LIKE '%GenerateAccessToken'
-  AND protoPayload.status.code = 7
+  AND protopayload_auditlog.serviceName = 'iamcredentials.googleapis.com'
+  AND protopayload_auditlog.methodName LIKE '%GenerateAccessToken'
+  AND protopayload_auditlog.status.code = 7
 ORDER BY timestamp;
 
 

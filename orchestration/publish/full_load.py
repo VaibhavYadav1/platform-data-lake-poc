@@ -9,7 +9,8 @@ Steps, in this order:
   1. Clone every incremental fact:  ops_<env>.prev_<fact>  =  CLONE of build_<env>.<fact>.
   2. dbt build --full-refresh.      build_<env> now holds the from-scratch result.
   3. DQ39: compare each fact with its clone, both ways, and write the counts to
-     ops_<env>.dq_result. A difference means the incremental logic missed something.
+     ops_<env>.dq_result (the table dbt's test results go to). A difference means the
+     incremental logic missed something.
   4. DQ41: scan every STRING column of build_<env> for email-like values. A hit stops the run
      BEFORE publishing, so personal data never reaches wh (write-audit-publish).
   5. publish.py --all: publish every partition of the full build.
@@ -25,7 +26,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -40,6 +43,9 @@ EMAIL_RE = re.compile(EMAIL_PATTERN)
 
 # Differ on every build by design, so they are left out of DQ39.
 LINEAGE_COLUMNS = ("_dbt_loaded_at", "_dbt_invocation_id")
+
+# EXCEPT DISTINCT refuses these types (e.g. _dq_reasons ARRAY<STRING>), so DQ39 compares them as JSON text.
+COMPARE_AS_JSON = ("ARRAY", "STRUCT", "JSON", "GEOGRAPHY")
 
 EXIT_FAILED = 1
 EXIT_DRIFT = 3
@@ -94,15 +100,43 @@ def dbt_full_refresh(env: str) -> None:
 
 
 # -------------------------------------------------------------------------------- 3. DQ39
-def dq39_sql(project: str, env: str, fact: str) -> str:
+def table_columns(runner, project: str, dataset: str, table: str) -> list[tuple[str, str]]:
+    """[(column, data_type)] in table order."""
+    rows = runner.query(
+        f"SELECT column_name, data_type FROM `{project}.{dataset}`.INFORMATION_SCHEMA.COLUMNS "
+        "WHERE table_name = @table ORDER BY ordinal_position",
+        {"table": ("STRING", table)},
+    )
+    return [(r["column_name"], r["data_type"]) for r in rows]
+
+
+def dq39_columns(runner, project: str, env: str, fact: str) -> list[tuple[str, str]]:
+    """The columns both the clone and the rebuild have, without the lineage columns.
+
+    A column only one side has is a schema change, not drift: logged and left out, so the
+    comparison still runs (EXCEPT DISTINCT needs the same columns on both sides).
+    """
+    rebuilt = table_columns(runner, project, f"build_{env}", fact)
+    previous = dict(table_columns(runner, project, f"ops_{env}", f"prev_{fact}"))
+    added = [c for c, _ in rebuilt if c not in previous]
+    removed = sorted(set(previous) - {c for c, _ in rebuilt})
+    if added or removed:
+        log("WARNING", "dq39_schema_changed", fact=fact, added=added, removed=removed)
+    return [(c, t) for c, t in rebuilt if c in previous and c not in LINEAGE_COLUMNS]
+
+
+def dq39_sql(project: str, env: str, fact: str, columns: list[tuple[str, str]]) -> str:
     """Rows in the clone but not in the rebuild, and the other way round."""
-    lineage = ", ".join(LINEAGE_COLUMNS)
+    select = ", ".join(
+        f"TO_JSON_STRING(`{c}`) AS `{c}`" if t.upper().startswith(COMPARE_AS_JSON) else f"`{c}`"
+        for c, t in columns
+    )
     return f"""
 WITH incremental AS (
-  SELECT * EXCEPT ({lineage}) FROM `{project}.ops_{env}.prev_{fact}`
+  SELECT {select} FROM `{project}.ops_{env}.prev_{fact}`
 ),
 full_build AS (
-  SELECT * EXCEPT ({lineage}) FROM `{project}.build_{env}.{fact}`
+  SELECT {select} FROM `{project}.build_{env}.{fact}`
 )
 SELECT
   (SELECT COUNT(*) FROM (SELECT * FROM incremental EXCEPT DISTINCT SELECT * FROM full_build)) AS incremental_only,
@@ -110,31 +144,53 @@ SELECT
 """.strip()
 
 
+DQ39_INSERT = """
+INSERT INTO `{project}.ops_{env}.dq_result`
+  (invocation_id, run_started_at, test_name, test_unique_id, severity, status, failures,
+   failures_relation, execution_seconds, logged_at)
+VALUES
+  (@run_id, TIMESTAMP(@started), @test_name, @id_incremental, 'ERROR', @status_incremental,
+   @incremental_only, @clone, @seconds, CURRENT_TIMESTAMP()),
+  (@run_id, TIMESTAMP(@started), @test_name, @id_full, 'ERROR', @status_full,
+   @full_refresh_only, @rebuilt, @seconds, CURRENT_TIMESTAMP())
+""".strip()
+
+
 def compare_facts(runner, project: str, env: str, facts: list[str], run_id: str, git_sha: str) -> int:
-    """Write one dq_result row per fact; return the total number of differing rows."""
+    """Write two dq_result rows per fact (one per direction); return the total number of differing rows.
+
+    dq_result has dbt's test-result schema (log_dq_results), so a DQ39 row is shaped like a test:
+    test_name dq39_<fact>, failures = the differing rows, invocation_id = the run id.
+    """
     total = 0
+    started = datetime.now(timezone.utc).isoformat()
     for fact in facts:
-        row = runner.query(dq39_sql(project, env, fact))[0]
+        t0 = time.monotonic()
+        columns = dq39_columns(runner, project, env, fact)
+        row = runner.query(dq39_sql(project, env, fact, columns))[0]
         incremental_only, full_refresh_only = int(row["incremental_only"]), int(row["full_refresh_only"])
         diff = incremental_only + full_refresh_only
         runner.query(
-            f"INSERT INTO `{project}.ops_{env}.dq_result` "
-            "(run_id, check_id, entity, incremental_only, full_refresh_only, total_diff, checked_at, git_sha) "
-            "VALUES (@run_id, 'DQ39', @fact, @incremental_only, @full_refresh_only, @total_diff, "
-            "CURRENT_TIMESTAMP(), @git_sha)",
+            DQ39_INSERT.format(project=project, env=env),
             {
                 "run_id": ("STRING", run_id),
-                "fact": ("STRING", fact),
+                "started": ("STRING", started),
+                "test_name": ("STRING", f"dq39_{fact}"),
+                "id_incremental": ("STRING", f"dq39.{fact}.incremental_only"),
+                "id_full": ("STRING", f"dq39.{fact}.full_refresh_only"),
+                "status_incremental": ("STRING", "fail" if incremental_only else "pass"),
+                "status_full": ("STRING", "fail" if full_refresh_only else "pass"),
                 "incremental_only": ("INT64", incremental_only),
                 "full_refresh_only": ("INT64", full_refresh_only),
-                "total_diff": ("INT64", diff),
-                "git_sha": ("STRING", git_sha),
+                "clone": ("STRING", f"{project}.ops_{env}.prev_{fact}"),
+                "rebuilt": ("STRING", f"{project}.build_{env}.{fact}"),
+                "seconds": ("FLOAT64", round(time.monotonic() - t0, 3)),
             },
         )
         if diff:
             total += diff
             log("ERROR", "dq39_drift_detected", fact=fact, incremental_only=incremental_only,
-                full_refresh_only=full_refresh_only)
+                full_refresh_only=full_refresh_only, git_sha=git_sha)
         else:
             log("INFO", "dq39_ok", fact=fact)
     return total

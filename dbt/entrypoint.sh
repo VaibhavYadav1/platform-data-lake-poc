@@ -13,6 +13,10 @@ cd /app/dbt
 TARGET="${DBT_TARGET:-dev}"
 PUBLISH=/app/orchestration/publish
 
+upload_artifacts() {
+  python "$PUBLISH/upload_artifacts.py" --env "$TARGET" --target-dir /app/dbt/target --best-effort
+}
+
 case "${1:-}" in
   microbatch)
     shift   # whatever follows (the workflow's E11 "--vars ...") goes to dbt build
@@ -20,15 +24,22 @@ case "${1:-}" in
     dbt_rc=$?
     python "$PUBLISH/publish.py" --env "$TARGET" --dbt-exit-code "$dbt_rc"
     publish_rc=$?
+    upload_artifacts
     # dbt failed: that is the exit code (publish only logged that it skipped). dbt passed: publish decides.
     if [ "$dbt_rc" -ne 0 ]; then exit "$dbt_rc"; fi
     exit "$publish_rc"
     ;;
   fullload)
-    exec python "$PUBLISH/full_load.py"
+    python "$PUBLISH/full_load.py"
+    rc=$?
+    upload_artifacts
+    exit "$rc"
     ;;
   dbt)
-    exec "$@"
+    "$@"
+    rc=$?
+    upload_artifacts
+    exit "$rc"
     ;;
   *)
     echo "usage: entrypoint.sh microbatch | fullload | dbt <arguments>" >&2
