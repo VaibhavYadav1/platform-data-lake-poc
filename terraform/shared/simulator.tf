@@ -236,13 +236,11 @@ resource "google_bigquery_data_transfer_config" "derived_alert" {
   service_account_name   = google_service_account.simulator.email
 
   params = {
-    query                = file("${path.module}/../../sql/sim_g2_datalake/derived_alert.sql")
+    query                           = file("${path.module}/../../sql/sim_g2_datalake/derived_alert.sql")
     destination_table_name_template = "derived_alert"
-    write_disposition    = "WRITE_APPEND"
-    partitioning_field   = ""
+    write_disposition               = "WRITE_APPEND"
+    partitioning_field              = ""
   }
-
-  labels = { poc = "a", task = "a9", layer = "source", managed_by = "terraform" }
 
   depends_on = [
     google_bigquery_dataset.sim_g2_datalake,
