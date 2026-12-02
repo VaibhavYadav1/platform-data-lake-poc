@@ -239,9 +239,11 @@ class G2Changes:
 def publish_case_events(topic, n, rng):
     try:
         from .case_events import publish_case_events as publish  # task A7
+        return publish(topic, n, rng)
     except ImportError as e:
-        raise TickError("CASE_TOPIC is set, but this image has no case-event publisher yet (task A7)") from e
-    return publish(topic, n, rng)
+        raise TickError("CASE_TOPIC is set, but case-event dependencies are missing (task A7)") from e
+    except Exception as e:
+        raise TickError(f"case-event publish failed: {e}") from e
 
 
 def append_wheel_events(g2dl_project, g2dl_dataset, rate, rng, now):
@@ -251,17 +253,18 @@ def append_wheel_events(g2dl_project, g2dl_dataset, rate, rng, now):
         from .wheel_writer import append_events
     except ImportError as e:
         raise TickError("G2DL_PROJECT is set, but wheel_writer dependencies are missing (task A9)") from e
-    
-    # Build LakeSettings from provided parameters (mimics from_env but uses explicit values)
+
     lake = LakeSettings(
         project=g2dl_project,
         dataset=g2dl_dataset or "sim_g2_datalake",
         location="us-central1",
         raw_g2_project=g2dl_project,
-        raw_g2_dataset="raw_g2"
+        raw_g2_dataset="raw_g2",
     )
-    
-    return append_events(lake, rate, seed=None, now=now)
+    try:
+        return append_events(lake, rate, seed=None, now=now)
+    except Exception as e:
+        raise TickError(f"wheel_events append failed: {e}") from e
 
 
 # An hourly export is written by the first tick that finds it missing, not only by a tick in the first five minutes
@@ -319,12 +322,9 @@ def run_tick(conn, rate=1.0, case_topic=None, g2dl_project=None, g2dl_dataset=No
         result.case_events = publish_case_events(case_topic, max(1, scaled(rng, 1, 5, rate)), rng)
 
     # 3. Wheel events (A9): 50-200 rows per tick (at rate=1.0), appended via BigQuery load job
+    # Fails the tick on error so step 5 leaves the heartbeat stale and the watchdog detects it.
     if g2dl_project:
-        try:
-            result.wheel_events = append_wheel_events(g2dl_project, g2dl_dataset, rate, rng, now)
-        except Exception as e:
-            # Log the error but don't fail the entire tick - wheel events are supplementary
-            result.wheel_events = f"error: {e}"
+        result.wheel_events = append_wheel_events(g2dl_project, g2dl_dataset, rate, rng, now)
 
     # 4. CRM (B2): every tick checks that this hour's export (and the last few) exists, and writes what is missing
     if crm_bucket:

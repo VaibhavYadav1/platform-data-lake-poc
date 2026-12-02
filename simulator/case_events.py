@@ -24,7 +24,21 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from google.cloud import pubsub_v1
+try:
+    from google.cloud import pubsub_v1
+except ImportError:  # Allow importing pure helpers and offline tests without google-cloud-pubsub
+    pubsub_v1 = None
+
+
+def publish_payloads(topic: str, payloads: list[bytes]) -> list[str]:
+    """Publish UTF-8 JSON payloads to a Pub/Sub topic and wait for all futures."""
+    if not payloads:
+        return []
+    if pubsub_v1 is None:
+        raise ImportError("google-cloud-pubsub is required to publish case events")
+    publisher = pubsub_v1.PublisherClient()
+    futures = [publisher.publish(topic, payload) for payload in payloads]
+    return [future.result() for future in futures]
 
 
 def _wrap_union_value(value: Any, field_type: str) -> dict[str, Any] | None:
@@ -148,19 +162,16 @@ def publish_case_events(topic: str, n: int, rng: random.Random) -> int:
     if n == 0:
         return 0
     
-    publisher = pubsub_v1.PublisherClient()
     now = datetime.now(timezone.utc)
     
-    # Store IDs for sampling (avoid probe store S999 per specs)
-    store_ids = [f"S{i:03d}" for i in range(1, 41)]  # S001-S040 from baseline
+    # Store IDs for sampling (baseline stores S101-S140; avoid probe store S999 per specs)
+    store_ids = [f"S{i:03d}" for i in range(101, 141)]  # S101-S140 from baseline
     unknown_store_id = "S990"  # Unknown store for DQ44 testing
     
     # Event actions to simulate
     actions = ["opened", "updated", "closed"]
     
-    # Generate and publish events
-    messages_published = 0
-    futures = []
+    payloads: list[bytes] = []
     
     for _ in range(n):
         # Generate case event data
@@ -194,21 +205,13 @@ def publish_case_events(topic: str, n: int, rng: random.Random) -> int:
             items_count=items_count,
         )
         
-        # Publish message
         data = json.dumps(message).encode("utf-8")
-        future = publisher.publish(topic, data)
-        futures.append(future)
-        messages_published += 1
+        payloads.append(data)
         
         # About 2% of events are published twice (DQ35 duplicate testing)
         if rng.random() < 0.02:
             # Same event_id, will get different message_id from Pub/Sub
-            future = publisher.publish(topic, data)
-            futures.append(future)
-            messages_published += 1
+            payloads.append(data)
     
-    # Wait for all publishes to complete
-    for future in futures:
-        future.result()  # Raises if publish failed
-    
-    return messages_published
+    publish_payloads(topic, payloads)
+    return len(payloads)

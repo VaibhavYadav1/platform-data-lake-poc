@@ -25,7 +25,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import psycopg
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
@@ -64,6 +63,8 @@ def secret(name):
 
 def pg_scalar(sql, host="127.0.0.1", port=5433, db="g2"):
     """Execute a SQL query on Cloud SQL and return the first column of the first row."""
+    import psycopg
+
     password = secret("poc-ops-db-simulator")
     with psycopg.connect(
         host=host, port=port, dbname=db, user="simulator_user",

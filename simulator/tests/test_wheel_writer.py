@@ -54,3 +54,26 @@ def test_generate_events_shape_and_unknown_wheels():
 def test_generate_events_without_wheels_fails():
     with pytest.raises(WheelWriterError):
         generate_events([], NOW, random.Random(1))
+
+
+def test_active_store_ids_orders_by_lsn_not_text(monkeypatch):
+    from simulator import wheel_writer
+
+    captured = []
+
+    class _FakeClient:
+        def query(self, sql):
+            captured.append(sql)
+
+            class _Res:
+                def result(self):
+                    return [{"store_id": "S101"}]
+
+            return _Res()
+
+    monkeypatch.setattr(wheel_writer, "_client", lambda lake: _FakeClient())
+    stores = wheel_writer.active_store_ids(LakeSettings.from_env({}))
+    assert stores == ["S101"]
+    assert "sort_keys[SAFE_OFFSET(1)]" in captured[0]
+    assert "change_sequence_number" not in captured[0]
+    assert "NULLS LAST" in captured[0]
