@@ -10,7 +10,7 @@ simulator_case_topic = "projects/gks-datalake-poc2-dev/topics/poc-case-events"
 
 # Cloud Build triggers. true = off. Image tags are never set here: the deploy pipelines set them and Terraform
 # ignores them (docs/poc2/cicd-monorepo-plan.md).
-cloudbuild_triggers_disabled = true # poc-pr-checks (pytest, dbt CI) stays off: its dbt step last failed (26 Nov)
+cloudbuild_triggers_disabled = false # poc-pr-checks (pytest, rule checks, dbt CI), ON (E1)
 
 # poc-pr-terraform-plan: plan as a PR comment, ON. Until the GitHub token is in secret github-pr-comment-token it
 # still plans and gates, and prints the comment in the build log instead of posting it (section 14).
