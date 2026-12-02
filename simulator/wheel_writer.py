@@ -90,12 +90,14 @@ def _load(client, lake: LakeSettings, table: str, rows: list[dict], disposition:
 
 def active_store_ids(lake: LakeSettings) -> list[str]:
     """Current active G2 stores, from the Datastream landing raw_g2.g2_stores (newest change per store_id, deletes
-    dropped; same logic as dbt's cdc_current_state). The internal probe store S999 gets no wheels."""
+    dropped; same logic as dbt's cdc_current_state / docs/poc2/cdc.md 4.5). Probe store S999 gets no wheels."""
     sql = f"""
         SELECT store_id FROM `{lake.raw_g2_project}.{lake.raw_g2_dataset}.g2_stores`
         WHERE store_id <> 'S999'
         QUALIFY ROW_NUMBER() OVER (PARTITION BY store_id
-                  ORDER BY datastream_metadata.source_timestamp DESC, datastream_metadata.change_sequence_number DESC) = 1
+                  ORDER BY datastream_metadata.source_timestamp DESC,
+                           SAFE_CAST(CONCAT('0x', SPLIT(NULLIF(datastream_metadata.sort_keys[SAFE_OFFSET(1)], ''), '/')[SAFE_OFFSET(0)]) AS INT64) DESC NULLS LAST,
+                           SAFE_CAST(CONCAT('0x', SPLIT(NULLIF(datastream_metadata.sort_keys[SAFE_OFFSET(1)], ''), '/')[SAFE_OFFSET(1)]) AS INT64) DESC NULLS LAST) = 1
            AND datastream_metadata.change_type != 'DELETE' AND is_active
         ORDER BY store_id"""
     return [r["store_id"] for r in _client(lake).query(sql).result()]
