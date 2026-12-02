@@ -77,6 +77,7 @@ module "policy_tags" {
   fine_grained_readers = concat(
     var.writers_exist ? [for env in var.writer_envs : "serviceAccount:sa-dwh-writer-${env}@${var.project_id}.iam.gserviceaccount.com"] : [],
     var.internal_pii_reader != "" ? [var.internal_pii_reader] : [],
+    ["serviceAccount:${google_service_account.cloudbuild.email}"], # E1/D9: dbt build --target ci reads tagged raw columns (access-matrix.md)
   )
   enable_masking = var.enable_masking
   masked_readers = concat(
