@@ -1,0 +1,137 @@
+# Deploy the dbt runner (E3) and publish the dbt docs (E10) on pushes to main that touch dbt/ or
+# orchestration/publish/ (trigger poc-deploy-dbt-runner, terraform/shared/cloudbuild_main.tf).
+# Plan: docs/poc2/cicd-monorepo-plan.md.
+#
+#   build and push (:<commit sha> and :latest) -> point poc-dbt-runner-{dev,int} at :<sha> -> dbt docs per env
+#
+# One image serves every environment: the job picks its target from DBT_TARGET. Jobs that don't exist yet (int
+# before E9) are skipped. No smoke run: poc-micro-batch-<env> runs the job every 15 minutes.
+# Terraform owns the jobs' settings but ignores their image.
+#
+# Run the trigger by hand:  gcloud builds triggers run poc-deploy-dbt-runner --branch=main
+
+substitutions:
+  _REGION: us-central1
+  _REPO: poc
+  _IMAGE: dbt-runner
+  _ENVS: "dev int"
+  _PY_IMAGE: python:3.12-slim
+  _SDK_IMAGE: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 1800s
+
+steps:
+  # ------------------------------------------------------------------- Image
+  - id: build-push
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        img=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}
+        # Context is the repo root: the image copies dbt/ and orchestration/publish/
+        docker build -f dbt/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA \
+          -t "$$img:$COMMIT_SHA" -t "$$img:latest" .
+        docker push "$$img" --all-tags
+
+  - id: deploy
+    name: ${_SDK_IMAGE}
+    waitFor: [build-push]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        img=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}
+        for env in ${_ENVS}; do
+          job=poc-dbt-runner-$$env
+          if gcloud run jobs describe "$$job" --region=${_REGION} --project=$PROJECT_ID >/dev/null 2>&1; then
+            gcloud run jobs update "$$job" --region=${_REGION} --project=$PROJECT_ID --image="$$img:$COMMIT_SHA"
+            echo "deployed $$job -> ${_IMAGE}:$COMMIT_SHA"
+          else
+            echo "SKIPPED $$job: job not created yet"
+          fi
+        done
+
+  # ------------------------------------------------------------ dbt docs (E10)
+  # Generate the dbt documentation and publish it to gs://<project>-dbt-docs/<env>/index.html.
+  #   docs-<env>          dbt docs generate --static   (one self-contained HTML file)
+  #   publish-docs-<env>  copy it, and manifest.json beside it (AT-37 reads the descriptions there)
+  # `--static` writes target/static_index.html; target/index.html is the version that needs the
+  # JSON files next to it, so it is NOT the file to publish.
+  # dev and int write the same dbt/target folder, so int starts only after dev's docs are copied.
+  - id: docs-dev
+    name: ${_PY_IMAGE}
+    waitFor: [deploy]
+    dir: dbt
+    entrypoint: sh
+    env:
+      - DBT_PROFILES_DIR=.
+      - GCP_PROJECT=$PROJECT_ID
+    args:
+      - -c
+      - |
+        set -eu
+        if [ ! -f dbt_project.yml ]; then
+          echo "SKIPPED docs-dev: dbt/dbt_project.yml not found"; exit 0
+        fi
+        pip install --quiet --no-cache-dir -r requirements.txt
+        dbt deps
+        dbt docs generate --static --target dev
+
+  - id: publish-docs-dev
+    name: ${_SDK_IMAGE}
+    waitFor: [docs-dev]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        if [ ! -f dbt/target/static_index.html ]; then
+          echo "SKIPPED publish-docs-dev: no docs were generated"; exit 0
+        fi
+        dest=gs://$PROJECT_ID-dbt-docs/dev
+        gcloud storage cp dbt/target/static_index.html "$$dest/index.html"
+        gcloud storage cp dbt/target/manifest.json "$$dest/manifest.json"
+        rm -f dbt/target/static_index.html
+        echo "dbt docs published: https://storage.cloud.google.com/$PROJECT_ID-dbt-docs/dev/index.html"
+
+  - id: docs-int
+    name: ${_PY_IMAGE}
+    waitFor: [publish-docs-dev]
+    dir: dbt
+    entrypoint: sh
+    env:
+      - DBT_PROFILES_DIR=.
+      - GCP_PROJECT=$PROJECT_ID
+    args:
+      - -c
+      - |
+        set -eu
+        if [ ! -f ../terraform/env/int.tfvars ] || [ ! -f dbt_project.yml ]; then
+          echo "SKIPPED docs-int: int environment (E9) not set up yet"; exit 0
+        fi
+        pip install --quiet --no-cache-dir -r requirements.txt
+        dbt deps
+        dbt docs generate --static --target int
+
+  - id: publish-docs-int
+    name: ${_SDK_IMAGE}
+    waitFor: [docs-int]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        if [ ! -f dbt/target/static_index.html ]; then
+          echo "SKIPPED publish-docs-int: no docs were generated"; exit 0
+        fi
+        dest=gs://$PROJECT_ID-dbt-docs/int
+        gcloud storage cp dbt/target/static_index.html "$$dest/index.html"
+        gcloud storage cp dbt/target/manifest.json "$$dest/manifest.json"
+        echo "dbt docs published: https://storage.cloud.google.com/$PROJECT_ID-dbt-docs/int/index.html"

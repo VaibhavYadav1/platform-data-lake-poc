@@ -2,16 +2,23 @@ project_id  = "gks-datalake-poc2-dev"
 region      = "us-central1"
 alert_email = "d58496961@gmail.com"
 
-# A8: simulator image
-simulator_image = "us-central1-docker.pkg.dev/gks-datalake-poc2-dev/poc/poc-source-simulator:b2ec315"
-
 # B2: the simulator writes the hourly CRM export here (bucket created in crm_exports.tf)
 simulator_crm_bucket = "gks-datalake-poc2-dev-crm-exports"
 
-# E1, E2: Cloud Build triggers enabled
-cloudbuild_triggers_disabled = true # poc-pr-checks stays off
+# A7: the tick publishes 1-5 case events per tick here (topic from case_events.tf). Empty = case events off.
+simulator_case_topic = "projects/gks-datalake-poc2-dev/topics/poc-case-events"
 
-# poc-main-deploy ON: every merge to main builds the images and applies shared, dev and int
+# Cloud Build triggers. true = off. Image tags are never set here: the deploy pipelines set them and Terraform
+# ignores them (docs/poc2/cicd-monorepo-plan.md).
+cloudbuild_triggers_disabled = true # poc-pr-checks (pytest, dbt CI) stays off: its dbt step last failed (26 Nov)
+
+# poc-pr-terraform-plan: plan as a PR comment, ON. Until the GitHub token is in secret github-pr-comment-token it
+# still plans and gates, and prints the comment in the build log instead of posting it (section 14).
+cloudbuild_pr_plan_disabled = false
+
+# Push-to-main deploys: poc-deploy-simulator, -crm-loader, -dbt-runner and poc-infra-apply (they replace
+# poc-main-deploy), ON. Created enabled by the first apply of this file; creating a trigger starts no build.
+# Emergency stop: true, then apply shared.
 cloudbuild_main_trigger_disabled = false
 
 # D2: these three were created by hand before the service_accounts module existed. Terraform must not try to
@@ -20,3 +27,6 @@ skip_service_accounts = ["sa-simulator", "sa-crm-loader", "sa-orchestrator"]
 
 # D5, D6: who runs the security suite. Token creator on the test identities only (never on a writer).
 security_test_runners = ["user:patilshreyash2112@gmail.com"]
+
+# D10, F5: the two Looker Studio tenant users (job user here; viewer on wh_<env> in <env>.tfvars). Remove after the check.
+human_readers = ["user:shreyashpatil21121999@gmail.com", "user:shreyashpatil3493@gmail.com"]

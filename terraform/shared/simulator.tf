@@ -4,11 +4,22 @@
 #   Cloud Scheduler poc-simulator-tick (*/5, as sa-orchestrator, created PAUSED)
 #     -> Cloud Run job poc-source-simulator (as sa-simulator): G2 changes, case events (A7), CRM (B2), heartbeat
 #
-# Prerequisites: poc-ops-db and its simulator secret (A1, A2), the image in Artifact Registry repo "poc"
-# (built by hand from simulator/ until CD, E2), sa-orchestrator (by hand until D2).
+# Prerequisites: poc-ops-db and its simulator secret (A1, A2), the image in Artifact Registry repo "poc",
+# sa-orchestrator (by hand until D2).
+#
+# Image: Terraform sets it only when the job is created (:latest). After that cloudbuild/deploy-simulator.yaml
+# deploys each commit with `gcloud run jobs update --image`, and Terraform ignores the field (lifecycle below).
+# See docs/poc2/cicd-monorepo-plan.md.
 #
 # A9: sim_g2_datalake dataset for wheel and wheel_event data (task A9).
 # Tables (wheel, wheel_event, derived_alert) are created by simulator/create_sim_g2_datalake.py
+
+# The dataset was created outside Terraform before A9's apply (it holds wheel, derived_alert). Adopt it instead of
+# failing with 409 already exists. Harmless once it is in state: later plans skip an import that is already done.
+import {
+  to = google_bigquery_dataset.sim_g2_datalake
+  id = "projects/gks-datalake-poc2-dev/datasets/sim_g2_datalake"
+}
 
 resource "google_bigquery_dataset" "sim_g2_datalake" {
   project     = var.project_id
@@ -16,11 +27,6 @@ resource "google_bigquery_dataset" "sim_g2_datalake" {
   location    = var.region
   description = "Simulated G2 data lake (A9): wheel, wheel_event, derived_alert. Stand-in for the client's g2_datalake."
   labels      = { poc = "a", layer = "source", source = "sim_g2_datalake", managed_by = "terraform" }
-}
-
-variable "simulator_image" {
-  description = "poc-source-simulator image, built from simulator/: us-central1-docker.pkg.dev/<project>/poc/poc-source-simulator:<git sha>."
-  type        = string
 }
 
 variable "simulator_rate" {
@@ -60,6 +66,22 @@ resource "google_bigquery_dataset_iam_member" "simulator_writes_datalake" {
   member     = "serviceAccount:${google_service_account.simulator.email}"
 }
 
+# A9: the wheel writer appends with BigQuery load jobs, and a job is created in the project (bigquery.jobs.create).
+# dataEditor on the dataset alone gives 403 "Access Denied ... bigquery.jobs.create" on every tick (2026-12-01).
+resource "google_project_iam_member" "simulator_bq_job_user" {
+  project = var.project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.simulator.email}"
+}
+
+# A7: the tick publishes case events to poc-case-events (CASE_TOPIC). Publisher on this topic only.
+resource "google_pubsub_topic_iam_member" "simulator_publishes_case_events" {
+  project = var.project_id
+  topic   = module.pubsub_bq.topic_id
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:${google_service_account.simulator.email}"
+}
+
 # Cloud SQL connection (the job's /cloudsql socket) and the simulator_user password
 resource "google_project_iam_member" "simulator_sql_client" {
   project = var.project_id
@@ -96,11 +118,12 @@ resource "google_cloud_run_v2_job" "simulator" {
       }
 
       containers {
-        image = var.simulator_image
+        # Only used when the job is created; deploy-simulator.yaml sets the image after that (ignore_changes below)
+        image = "${var.region}-docker.pkg.dev/${var.project_id}/poc/poc-source-simulator:${var.image_tag}"
         args  = ["tick"]
 
         resources {
-          limits = { cpu = "1", memory = "512Mi" }
+          limits = { cpu = "1000m", memory = "512Mi" } # the API reports millicores; "1" showed a diff on every plan (B19)
         }
 
         volume_mounts {
@@ -146,7 +169,20 @@ resource "google_cloud_run_v2_job" "simulator" {
     google_secret_manager_secret_iam_member.simulator_password,
     google_storage_bucket_iam_member.simulator_writes_crm,
     google_bigquery_dataset_iam_member.simulator_writes_datalake,
+    google_project_iam_member.simulator_bq_job_user,
+    google_pubsub_topic_iam_member.simulator_publishes_case_events,
   ]
+
+  lifecycle {
+    # The image is deployed by cloudbuild/deploy-simulator.yaml (gcloud run jobs update), not by Terraform.
+    # client/client_version are written by gcloud on update; ignoring them avoids a diff after every deploy.
+    ignore_changes = [
+      template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
+      client,
+      client_version,
+    ]
+  }
 }
 
 # The scheduler calls the job's :run endpoint as sa-orchestrator

@@ -36,8 +36,8 @@ tables:
   - {name: mv_alert_trend_weekly, kind: mart, partition_column: week_start, tenant_scoped: true}
 
   # Security
-  # DISABLED: depends on unavailable raw_g2.g2_store_access source
-  # - {name: map_tenant_access, kind: dim, tenant_scoped: false, dataset: sec}
+  # D3: published to sec_<env>; the tenant row policy reads it (rls_tenant)
+  - {name: map_tenant_access, kind: dim, tenant_scoped: false, dataset: sec}
 
 # Native materialized views, created by publish.py if missing (C11, Dev 1).
 # The dbt versions of these two stay in build_<env> for comparison.

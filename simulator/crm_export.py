@@ -39,6 +39,36 @@ WO_STATUSES = ["OPEN", "IN_PROGRESS", "CLOSED", "CANCELLED"]
 ACCOUNT_STATUSES = ["Active", "Inactive"]
 STORE_STATUSES = ["Active", "Inactive"]
 
+# G2's stores (sql/g2 seed): S101-S140. S999 is the probe store and has no CRM record on purpose (DQ37).
+# The CRM must point at these ids, or no G2 store finds its CRM record and every tenant_id is null.
+G2_STORE_IDS = [f"S{n}" for n in range(101, 141)]
+
+# Which account owns each G2 store, in blocks, so tenants differ in size (POC D tests and the Looker check):
+#   S101-S116 (16): tenant A = ACC00001 and its children ACC00002-ACC00004 (the hierarchy folds them into ACC00001)
+#   S117-S124  (8): tenant B = ACC00005 (top-level customer)
+#   S125-S130  (6): ACC00031, a vendor: never a tenant
+#   S131-S140 (10): ACC00006-ACC00015, one store each
+G2_STORE_ACCOUNTS = (
+    [f"ACC{1 + k % 4:05d}" for k in range(16)]
+    + ["ACC00005"] * 8
+    + ["ACC00031"] * 6
+    + [f"ACC{n:05d}" for n in range(6, 16)]
+)
+
+
+def g2_store_link(i: int, accounts: dict[str, Any]) -> tuple[str, str, bool]:
+    """(g2_store_id, account_id, always_active) for CRM store number i (1-based).
+
+    Stores 1..40 are the G2 stores, Active, with the account from G2_STORE_ACCOUNTS when it exists. Later stores
+    are CRM-only: an id G2 doesn't have (S0041...) and the old round-robin account.
+    """
+    n_accounts = len(accounts)
+    fallback = f"ACC{((i - 1) % n_accounts) + 1:05d}"
+    if i <= len(G2_STORE_IDS):
+        account_id = G2_STORE_ACCOUNTS[i - 1]
+        return G2_STORE_IDS[i - 1], account_id if account_id in accounts else fallback, True
+    return f"S{i:04d}", fallback, False
+
 
 @dataclass
 class CRMState:
@@ -83,24 +113,25 @@ class CRMState:
                 "updated_at": base_time + timedelta(minutes=i),
             }
         
-        # Add some hierarchies (10% of accounts have parents)
-        for i in range(1, min(5, n_accounts // 10)):
+        # Add some hierarchies: ACC00002-ACC00004 are children of ACC00001. ACC00005 stays top-level: it is tenant B
+        # (store_access.py, scripts/security); it used to become a child too, which merged tenant B into tenant A.
+        for i in range(1, min(4, n_accounts // 10)):
             child_id = f"ACC{i + 1:05d}"
             accounts[child_id]["parent_account_id"] = "ACC00001"
         
-        # Create stores linked to accounts via g2_store_id
+        # Create stores linked to accounts via g2_store_id. The first len(G2_STORE_IDS) CRM stores are the G2
+        # stores (one Active record each, so every G2 store gets a tenant); the rest exist only in the CRM.
         stores = {}
         for i in range(1, n_stores + 1):
             store_id = f"CST{i:05d}"
-            # Link stores to accounts (multiple stores per account possible)
-            account_num = ((i - 1) % n_accounts) + 1
-            account_id = f"ACC{account_num:05d}"
-            
+            g2_store_id, account_id, always_active = g2_store_link(i, accounts)
+            roll = rng.random()  # drawn for every store, so the random sequence (and every later value) is unchanged
+
             stores[store_id] = {
                 "crm_store_id": store_id,
                 "account_id": account_id,
-                "g2_store_id": f"S{i:04d}",  # G2 store format
-                "status": "Active" if rng.random() > 0.05 else "Inactive",
+                "g2_store_id": g2_store_id,
+                "status": "Active" if always_active or roll > 0.05 else "Inactive",
                 "updated_at": base_time + timedelta(minutes=i * 2),
             }
         
@@ -210,8 +241,10 @@ class CRMState:
 
     def plant_issues(self, export_time: datetime) -> None:
         """Plant data quality issues for testing (DQ36, DQ33, etc.)."""
-        # DQ36: Unknown customer type
-        if "ACC99999" not in self.accounts and self.rng.random() < 0.3:
+        # DQ36: Unknown customer type. Always planted when asked (--plant-issues): POC B requires that the simulator
+        # can plant one, and the acceptance run must not depend on a dice roll (it was a 30% chance, so most runs
+        # planted nothing and test_plant_issues_adds_unknown_type failed with seed 42).
+        if "ACC99999" not in self.accounts:
             self.accounts["ACC99999"] = {
                 "account_id": "ACC99999",
                 "account_name": "Unknown Type Company",
@@ -335,9 +368,10 @@ def write_export_folder(
     manifest_entries = []
     for filename, content in csv_files.items():
         file_path = export_folder / filename
-        file_path.write_text(content, encoding="utf-8")
-        
         file_bytes = content.encode("utf-8")
+        # Bytes, not write_text: text mode turns \n into \r\n on Windows, and the file would no longer match the
+        # size and MD5 in the manifest, which the CRM loader checks (an export written on Windows was rejected)
+        file_path.write_bytes(file_bytes)
         md5 = hashlib.md5(file_bytes).hexdigest()
         
         manifest_entries.append({

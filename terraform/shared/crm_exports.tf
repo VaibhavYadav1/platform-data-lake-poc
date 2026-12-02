@@ -12,9 +12,9 @@
 # The bucket is separate from gks-datalake-poc2-dev-crm-test, which stays for hand tests. Nothing here touches that bucket.
 
 variable "image_tag" {
-  description = "Git commit SHA of the images to run (crm-loader, and dbt-runner in terraform/env). Cloud Build sets it as TF_VAR_image_tag; by hand: -var image_tag=<sha>."
+  description = "Image tag used only when a job in this stack (crm-loader, simulator) is first created. After that each service's deploy pipeline (cloudbuild/deploy-*.yaml) sets the image and Terraform ignores it. Do not set this in tfvars."
   type        = string
-  default     = "latest" # Changed from "" to "latest" for local development
+  default     = "latest"
 }
 
 variable "crm_exports_retention_days" {
@@ -85,7 +85,7 @@ resource "google_cloud_run_v2_job" "crm_loader" {
         args = ["--bucket", google_storage_bucket.crm_exports.name, "--prefix", "crm", "--project", var.project_id]
 
         resources {
-          limits = { cpu = "1", memory = "512Mi" }
+          limits = { cpu = "1000m", memory = "512Mi" } # the API reports millicores; "1" showed a diff on every plan (B19)
         }
       }
     }
@@ -96,6 +96,13 @@ resource "google_cloud_run_v2_job" "crm_loader" {
       condition     = var.image_tag != ""
       error_message = "image_tag cannot be empty. Set via -var image_tag=<sha> or use default 'latest'."
     }
+    # The image is deployed by cloudbuild/deploy-crm-loader.yaml (gcloud run jobs update), not by Terraform.
+    ignore_changes = [
+      template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
+      client,
+      client_version,
+    ]
   }
 
   depends_on = [google_storage_bucket_iam_member.crm_loader_reads_exports]

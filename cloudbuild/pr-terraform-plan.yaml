@@ -1,0 +1,153 @@
+# Terraform plan on every pull request to main, posted to the PR as one comment (trigger poc-pr-terraform-plan,
+# terraform/shared/cloudbuild_triggers.tf). Plan: docs/poc2/cicd-monorepo-plan.md, section 14.
+#
+#   fmt -> plan shared, dev, int (read-only, as sa-cloudbuild) -> comment on the PR -> gate (fails if a plan failed)
+#
+# It never applies. On merge, poc-infra-apply (cloudbuild/infra.yaml) plans again from main and applies.
+# Runs on every PR, not only on Terraform changes: as a required check it must always report, and a PR that changes
+# no .tf file still shows whether main and GCP match ("No changes").
+#
+# Each plan step always exits 0 and leaves its result in /workspace/plans, so the comment is posted even when a plan
+# fails; the gate step at the end turns any failure into a red check.
+#
+# The GitHub token comes from secret github-pr-comment-token (section 14). It is optional: while the secret has no
+# version, the build still plans and gates, and prints the comment to its log instead of posting it. The full diff goes
+# into the comment only when GitHub says the repository is private (scripts/ci/post_plan_comment.py).
+#
+# Run by hand (no comment is posted, the plans are printed in the log):
+#   gcloud builds submit --config cloudbuild/pr-terraform-plan.yaml --substitutions=_PR_NUMBER=0 .
+
+substitutions:
+  _PR_NUMBER: "0" # meant to be filled in by Cloud Build, but arrived as "0"; the script then finds the PR from $COMMIT_SHA
+  _GITHUB_REPO: VaibhavYadav1/platform-data-lake-poc
+  _TOKEN_SECRET: github-pr-comment-token
+  _TF_IMAGE: hashicorp/terraform:1.17
+  _PY_IMAGE: python:3.12-slim
+  _SDK_IMAGE: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 1200s
+
+steps:
+  - id: fmt
+    name: ${_TF_IMAGE}
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        mkdir -p /workspace/plans
+        terraform fmt -check -recursive -diff terraform/
+        echo $$? > /workspace/plans/fmt.rc
+        exit 0
+
+  # shared, dev and int plan in parallel: separate state, and dev and int each have their own TF_DATA_DIR.
+  # -lock=false: a plan never writes state, so it doesn't wait on or block an apply.
+  - id: plan-shared
+    name: ${_TF_IMAGE}
+    waitFor: [fmt]
+    dir: terraform/shared
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        mkdir -p /workspace/plans; out=/workspace/plans/shared
+        { terraform init -input=false -backend-config=backend.hcl \
+          && terraform plan -input=false -lock=false -no-color -var-file=terraform.tfvars -out=/tmp/shared.tfplan \
+          && terraform show -no-color /tmp/shared.tfplan > $$out.txt; } > $$out.log 2>&1
+        rc=$$?; echo $$rc > $$out.rc
+        grep -E "^Plan:|^No changes|Error" $$out.log | head -20
+        exit 0
+
+  - id: plan-dev
+    name: ${_TF_IMAGE}
+    waitFor: [fmt]
+    dir: terraform/env
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        mkdir -p /workspace/plans; out=/workspace/plans/dev
+        # Own .terraform folder (TF_DATA_DIR), so dev and int plan side by side in this directory. Copying the folder
+        # elsewhere doesn't work: modules (../modules) and workflow files (../../orchestration) are relative paths.
+        export TF_DATA_DIR=/tmp/tf-dev
+        { terraform init -input=false -backend-config=dev.backend.hcl \
+          && terraform plan -input=false -lock=false -no-color -var-file=dev.tfvars -out=/tmp/dev.tfplan \
+          && terraform show -no-color /tmp/dev.tfplan > $$out.txt; } > $$out.log 2>&1
+        rc=$$?; echo $$rc > $$out.rc
+        grep -E "^Plan:|^No changes|Error" $$out.log | head -20
+        exit 0
+
+  - id: plan-int
+    name: ${_TF_IMAGE}
+    waitFor: [fmt]
+    dir: terraform/env
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        mkdir -p /workspace/plans; out=/workspace/plans/int
+        if [ ! -f int.tfvars ] || [ ! -f int.backend.hcl ]; then
+          echo skip > $$out.rc; echo "SKIPPED plan-int: int.tfvars / int.backend.hcl not written yet (E9)"; exit 0
+        fi
+        export TF_DATA_DIR=/tmp/tf-int # see plan-dev
+        { terraform init -input=false -backend-config=int.backend.hcl \
+          && terraform plan -input=false -lock=false -no-color -var-file=int.tfvars -out=/tmp/int.tfplan \
+          && terraform show -no-color /tmp/int.tfplan > $$out.txt; } > $$out.log 2>&1
+        rc=$$?; echo $$rc > $$out.rc
+        grep -E "^Plan:|^No changes|Error" $$out.log | head -20
+        exit 0
+
+  # The token is read with gcloud, not availableSecrets: that would fail the whole build while the secret has no
+  # version. It goes into a private file in this build's workspace (gone when the build ends), never into the log.
+  - id: token
+    name: ${_SDK_IMAGE}
+    waitFor: ["-"]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        umask 077
+        if gcloud secrets versions access latest --secret=${_TOKEN_SECRET} --project=$PROJECT_ID > /workspace/.github-token 2>/dev/null; then
+          echo "GitHub token: found"
+        else
+          : > /workspace/.github-token; echo "GitHub token: none yet (the comment is printed below instead of posted)"
+        fi
+
+  # Never fails the build: a missing or broken token must not hide the plan (it is printed in this log either way).
+  - id: comment
+    name: ${_PY_IMAGE}
+    waitFor: [token, plan-shared, plan-dev, plan-int]
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        GITHUB_TOKEN=$$(cat /workspace/.github-token 2>/dev/null); rm -f /workspace/.github-token
+        export GITHUB_TOKEN
+        python scripts/ci/post_plan_comment.py \
+          --plans-dir=/workspace/plans \
+          --repo=${_GITHUB_REPO} \
+          --pr=${_PR_NUMBER} \
+          --commit=$SHORT_SHA \
+          --sha=$COMMIT_SHA \
+          --build-url="https://console.cloud.google.com/cloud-build/builds/$BUILD_ID?project=$PROJECT_ID"
+
+  # The check's verdict: red if formatting is off or any plan failed. A plan WITH changes is green: changes are what a
+  # PR is for; the reviewer reads them in the comment.
+  - id: gate
+    name: ${_PY_IMAGE}
+    waitFor: [comment]
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        bad=""
+        [ "$$(cat /workspace/plans/fmt.rc)" = "0" ] || bad="$$bad fmt"
+        for s in shared dev int; do
+          rc=$$(cat /workspace/plans/$$s.rc 2>/dev/null || echo missing)
+          [ "$$rc" = "0" ] || [ "$$rc" = "skip" ] || bad="$$bad $$s"
+        done
+        if [ -n "$$bad" ]; then echo "FAILED:$$bad (details in the PR comment and above)"; exit 1; fi
+        echo "Terraform checks passed for PR #${_PR_NUMBER}"

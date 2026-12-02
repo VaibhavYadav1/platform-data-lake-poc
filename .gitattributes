@@ -1,0 +1,10 @@
+# LF for files that Terraform or Linux containers read. With core.autocrlf=true on Windows, a .tf heredoc
+# otherwise gets \r\n on a Windows checkout and \n in Cloud Build, and every apply from the other side shows a
+# false diff (docs/poc2/cicd-monorepo-plan.md, bug B8).
+*.tf                          text eol=lf
+*.tfvars                      text eol=lf
+*.hcl                         text eol=lf
+*.sh                          text eol=lf
+*.avsc                        text eol=lf
+orchestration/*.workflow.yaml text eol=lf
+cloudbuild/*.yaml             text eol=lf

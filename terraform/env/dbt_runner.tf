@@ -1,13 +1,15 @@
 # E3: the Cloud Run job that runs dbt and publish.py, once per environment. The workflows start it with container
 # arguments (orchestration/micro_batch.workflow.yaml, full_load.workflow.yaml); the commands are in dbt/entrypoint.sh.
 #
-# The image is built from dbt/Dockerfile on every merge to main (cloudbuild/main.yaml) and tagged with the commit SHA.
+# The image is built from dbt/Dockerfile by cloudbuild/deploy-dbt-runner.yaml on pushes touching dbt/ or
+# orchestration/publish/, tagged with the commit SHA, and deployed with `gcloud run jobs update --image`.
+# Terraform sets the image only when the job is created; after that it ignores it (lifecycle below).
 # The job runs as sa-dwh-writer-<env> (terraform/env/security.tf).
 
 variable "image_tag" {
-  description = "Git commit SHA of the dbt-runner image. Cloud Build sets it as TF_VAR_image_tag; by hand: -var image_tag=<sha>."
+  description = "Image tag used only when the dbt-runner job is first created. After that cloudbuild/deploy-dbt-runner.yaml sets the image and Terraform ignores it. Do not set this in tfvars."
   type        = string
-  default     = "latest" # Changed from "" to "latest" for local development
+  default     = "latest"
 }
 
 resource "google_cloud_run_v2_job" "dbt_runner" {
@@ -28,7 +30,7 @@ resource "google_cloud_run_v2_job" "dbt_runner" {
         image = "${var.region}-docker.pkg.dev/${var.project_id}/poc/dbt-runner:${var.image_tag}"
 
         resources {
-          limits = { cpu = "2", memory = "2Gi" }
+          limits = { cpu = "2000m", memory = "2Gi" } # the API reports millicores; "2" showed a diff on every plan (B19)
         }
 
         dynamic "env" {
@@ -51,5 +53,12 @@ resource "google_cloud_run_v2_job" "dbt_runner" {
       condition     = var.image_tag != ""
       error_message = "image_tag cannot be empty. Set via -var image_tag=<sha> or use default 'latest'."
     }
+    # The image is deployed by cloudbuild/deploy-dbt-runner.yaml (gcloud run jobs update), not by Terraform.
+    ignore_changes = [
+      template[0].template[0].containers[0].image,
+      template[0].template[0].containers[0].name, # set by Cloud Run/gcloud (e.g. "crm-loader-1"); not ours (B19)
+      client,
+      client_version,
+    ]
   }
 }
