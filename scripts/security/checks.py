@@ -131,6 +131,9 @@ def upstream_targets(cfg: Config) -> dict:
 def case3_no_upstream(runner, cfg: Config, identity: str) -> list[Result]:
     out = []
     for name, fq in upstream_targets(cfg).items():
+        if name == "raw_crm" and identity == cfg.sa(PII_PROBE):
+            continue  # granted on purpose (crm_landing_dataset): case 5 checks the probe sees masked values only
+
         o = run(runner, f"SELECT COUNT(*) AS n FROM {fq}", identity=identity)
         out.append(Result(3, "no_upstream", identity, name, "denied", _actual(o), o.kind == "denied", o.job_id,
                           o.message))

@@ -103,6 +103,13 @@ def test_case3_excludes_sec_because_readers_need_it_after_spike1():
     assert not any(r.passed for r in res)  # a missing table is not a denial
 
 
+def test_case3_pii_probe_may_read_raw_crm_only():
+    probe = CFG.sa(checks.PII_PROBE)
+    targets = {r.target for r in checks.case3_no_upstream(FakeRunner(), CFG, probe)}
+    assert "raw_crm" not in targets and "raw_g2" in targets  # raw_crm is case 5's job for the probe
+    assert "raw_crm" in {r.target for r in checks.case3_no_upstream(FakeRunner(), CFG, A)}
+
+
 def test_case4_writer_denied_and_test_app_control():
     assert checks.case4_no_writer(FakeRunner(), CFG, A).passed
     assert not checks.case4_no_writer(FakeRunner(impersonation_denied=False), CFG, A).passed
@@ -228,7 +235,10 @@ def test_apply_dry_run_changes_nothing():
         def __init__(self):
             self.updated = []
             self.tables = {"p.raw_g2.g2_users": Table(USERS),
-                           "p.raw_g2.g2_store_access": Table([SchemaField("principal", "STRING")])}
+                           "p.raw_g2.g2_store_access": Table([SchemaField("principal", "STRING")]),
+                           "p.raw_crm.account_landing": Table([SchemaField("account_id", "STRING"),
+                                                               SchemaField("primary_contact_name", "STRING"),
+                                                               SchemaField("primary_contact_email", "STRING")])}
 
         def get_table(self, ref):
             return self.tables[ref]
@@ -237,6 +247,12 @@ def test_apply_dry_run_changes_nothing():
             self.updated.append(fields)
 
     c = Client()
-    assert len(trc.apply(c, "p", trc.wanted_tags(TAG, None, False), dry_run=True)) == 3 and c.updated == []
+    assert len(trc.apply(c, "p", trc.wanted_tags(TAG, None, False), dry_run=True)) == 5 and c.updated == []
     trc.apply(c, "p", trc.wanted_tags(TAG, None, False), dry_run=False)
-    assert c.updated == [["schema"], ["schema"]]
+    assert c.updated == [["schema"], ["schema"], ["schema"]]
+
+
+def test_raw_crm_contact_columns_are_tagged():
+    # Nothing else tags raw_crm: create_raw_crm.py tags only a table it creates itself.
+    wanted = trc.wanted_tags(TAG, None, False)
+    assert wanted[("raw_crm", "account_landing")] == {"primary_contact_name": TAG, "primary_contact_email": TAG}

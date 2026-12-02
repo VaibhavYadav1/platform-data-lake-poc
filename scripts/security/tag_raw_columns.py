@@ -1,7 +1,8 @@
-"""D9: put policy tags on personal-data columns of the tables Datastream creates in raw_g2.
+"""D9: put policy tags on personal-data columns of the raw tables: raw_g2 (Datastream) and raw_crm (CRM loader).
 
 Terraform can't own those schemas (Datastream creates the tables), so this script sets policyTags through the
-tables API. It is idempotent: re-run it whenever a table is recreated. raw_crm is tagged in Terraform instead.
+tables API. It is idempotent: re-run it whenever a table is recreated. raw_crm is here too: its tables are
+created by loaders/crm/create_raw_crm.py, which tags only a table it creates (no crm_landing module exists).
 
     python scripts/security/tag_raw_columns.py --pii-direct-tag projects/P/locations/us-central1/taxonomies/T/policyTags/X
         [--with-indirect --pii-indirect-tag ...] [--dry-run] [--project gks-datalake-poc2-dev]
@@ -24,6 +25,8 @@ DIRECT = [
     ("raw_g2", "g2_users", "user_name", "pii_direct"),
     ("raw_g2", "g2_users", "email", "pii_direct"),
     ("raw_g2", "g2_store_access", "principal", "pii_direct"),
+    ("raw_crm", "account_landing", "primary_contact_name", "pii_direct"),
+    ("raw_crm", "account_landing", "primary_contact_email", "pii_direct"),
 ]
 INDIRECT = [  # only with --with-indirect: the pii_indirect tag is still a decision to confirm
     ("raw_g2", "g2_users", "user_id", "pii_indirect"),
