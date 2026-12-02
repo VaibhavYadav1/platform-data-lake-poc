@@ -25,6 +25,15 @@ cloudbuild_main_trigger_disabled = false
 # create them again (409 already exists); their role grants are still managed by the module.
 skip_service_accounts = ["sa-simulator", "sa-crm-loader", "sa-orchestrator"]
 
+# D9: the dbt writers must read tagged personal-data columns in full (they tokenise them), or tagging raw_g2 /
+# raw_crm breaks every dbt build. Only dev's writer exists; add "int" once E9 creates sa-dwh-writer-int.
+writers_exist = true
+writer_envs   = ["dev"]
+
+# D5 case 5: sa-pii-probe reads raw_crm (and sa-crm-loader writes it), so the probe is stopped by the policy tag
+# on the contact columns and not by dataset access.
+crm_landing_dataset = "raw_crm"
+
 # D5, D6: who runs the security suite. Token creator on the test identities only (never on a writer).
 security_test_runners = ["user:patilshreyash2112@gmail.com"]
 

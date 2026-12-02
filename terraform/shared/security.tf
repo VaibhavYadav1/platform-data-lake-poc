@@ -32,6 +32,12 @@ variable "writers_exist" {
   default     = false
 }
 
+variable "writer_envs" {
+  description = "Environments whose sa-dwh-writer-<env> exists. Only these become fine-grained readers of pii_direct (they tokenise)."
+  type        = list(string)
+  default     = ["dev", "int"]
+}
+
 variable "crm_landing_dataset" {
   description = "raw_crm, once POC B's crm_landing module has created it: sa-crm-loader writes it, sa-pii-probe reads it (D5 case 5)."
   type        = string
@@ -69,7 +75,7 @@ module "policy_tags" {
   project_id = var.project_id
   region     = var.region
   fine_grained_readers = concat(
-    var.writers_exist ? [for env in ["dev", "int"] : "serviceAccount:sa-dwh-writer-${env}@${var.project_id}.iam.gserviceaccount.com"] : [],
+    var.writers_exist ? [for env in var.writer_envs : "serviceAccount:sa-dwh-writer-${env}@${var.project_id}.iam.gserviceaccount.com"] : [],
     var.internal_pii_reader != "" ? [var.internal_pii_reader] : [],
   )
   enable_masking = var.enable_masking
