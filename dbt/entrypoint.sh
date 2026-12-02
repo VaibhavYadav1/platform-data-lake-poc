@@ -19,7 +19,12 @@ upload_artifacts() {
 
 case "${1:-}" in
   microbatch)
-    shift   # whatever follows (the workflow's E11 "--vars ...") goes to dbt build
+    shift   # whatever follows (the workflow's E11 "--vars ...") goes to dbt build only
+    if [ "${RUN_SOURCE_FRESHNESS:-false}" = "true" ]; then
+      # warn-only: a stale source is reported, it must not stop dbt build
+      dbt source freshness --target "$TARGET" || \
+        echo '{"severity":"WARNING","event":"source_freshness_warn","message":"dbt source freshness exited non-zero; continuing build"}'
+    fi
     dbt build --exclude tag:daily --target "$TARGET" "$@"
     dbt_rc=$?
     python "$PUBLISH/publish.py" --env "$TARGET" --dbt-exit-code "$dbt_rc"
@@ -27,7 +32,13 @@ case "${1:-}" in
     upload_artifacts
     # dbt failed: that is the exit code (publish only logged that it skipped). dbt passed: publish decides.
     if [ "$dbt_rc" -ne 0 ]; then exit "$dbt_rc"; fi
-    exit "$publish_rc"
+    if [ "$publish_rc" -ne 0 ]; then exit "$publish_rc"; fi
+    if [ "${RUN_FRESHNESS_CHECK:-false}" = "true" ]; then
+      dbt run-operation freshness_check --target "$TARGET"
+      freshness_rc=$?
+      if [ "$freshness_rc" -ne 0 ]; then exit "$freshness_rc"; fi
+    fi
+    exit 0
     ;;
   fullload)
     python "$PUBLISH/full_load.py"
