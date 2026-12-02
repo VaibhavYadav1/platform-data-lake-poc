@@ -127,5 +127,5 @@ unit_tests:
       - {input: ref('int_alert__validated'), rows: []}
     expect:
       rows:
-        - {history_id: H-2, is_deleted: false, _source_updated_at: "2026-11-20 10:05:00"}
+        - {history_id: H-2, is_deleted: false, deleted_at: null, _source_updated_at: "2026-11-20 10:05:00"}
         - {history_id: H-3, is_deleted: true, deleted_at: "2026-11-20 10:10:00", _source_updated_at: "2026-11-20 10:10:00"}
