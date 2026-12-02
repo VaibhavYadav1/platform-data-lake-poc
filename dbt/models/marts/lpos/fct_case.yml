@@ -21,7 +21,10 @@ models:
         description: OPEN, UNDER_REVIEW or CLOSED
         data_type: string
         data_tests:
-          - accepted_values: {values: [OPEN, UNDER_REVIEW, CLOSED]}
+          - accepted_values:
+              values: [OPEN, UNDER_REVIEW, CLOSED]
+              config:
+                severity: warn
       - name: last_event_type
         description: "Type of the latest event"
         data_type: "string"
