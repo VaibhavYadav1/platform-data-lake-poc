@@ -349,14 +349,14 @@
 |---|---|---|---|
 | 5 | Personal-data inventory | `docs/poc2/pii-inventory.md` | Done |
 | 6 | D1 spikes 1–3 | `docs/poc2/spikes.md` | Done |
-| 9 | D2 identities and IAM | `terraform/modules/service_accounts` | Applied; 3 grants ready locally (runner → `sa-test-app`, `raw_crm` for `sa-pii-probe`, writer as tag reader) |
+| 9 | D2 identities and IAM | `terraform/modules/service_accounts` | Done (incl. PR #15 grants) |
 | 10 | Audit sink | `terraform/modules/audit_sink` | Done (`poc-bq-audit` → `audit_logs`) |
-| 14 | D9 tags and masking | `terraform/modules/policy_tags`, `scripts/security/tag_raw_columns.py` | Taxonomy only; tag after the writer-as-reader grant is applied |
+| 14 | D9 tags and masking | `terraform/modules/policy_tags`, `scripts/security/tag_raw_columns.py` | Done 2 Dec: 5 columns tagged, probe sees SHA-256, dbt still builds |
 | 20 | D3 mapping | `dbt/models/security/map_tenant_access` | Done, live since 1 Dec (PR #13) |
 | 22 | D4 row policies | `orchestration/publish/policies/` | Done, on every tenant-scoped `wh_dev` table |
-| 26 | D5 security suite | `scripts/security/test_access.py` | Run 2 Dec: 24 pass, 2 fail (setup grants), 1 skipped (case 7) |
+| 26 | D5 security suite | `scripts/security/test_access.py` | Cases 1-6 pass (2 Dec); case 7 needs a publish in progress |
 | 27 | D7 test app | `apps/tenant_reader/` | Run 2 Dec: all checks pass |
 | 28 | D6 access removal | `scripts/security/access_removal.py` | Not run: needs the micro-batch running and a G2 revoke/grant |
 | 30 | D8 evidence | `scripts/security/evidence.sql` | Done: every refusal linked to its job or audit entry |
-| 34 | D10 Looker Studio | `docs/poc2/security-report.md` §2.3 | Data and policies ready; screenshots pending |
+| 34 | D10 Looker Studio | `docs/poc2/security-report.md` §2.3 | Done 2 Dec: analyst 41, A 16, B 8 stores (screenshots) |
 | 37–38 | Report and clean-up | `docs/poc2/security-report.md` | Report written from the 2 Dec run; clean-up after D10 |
