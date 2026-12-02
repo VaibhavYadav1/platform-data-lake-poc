@@ -12,7 +12,7 @@
 substitutions:
   _PR_NUMBER: "0"
   _PY_IMAGE: python:3.12-slim
-  _DBT_LAYERS: "stg prep build dq" # dataset per layer, see generate_schema_name (task 0.4)
+  _DBT_LAYERS: "stg prep build dq ops" # dataset per layer, see generate_schema_name (task 0.4, C7 ops)
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -55,11 +55,8 @@ steps:
       - -c
       - |
         set -eu
-        if [ ! -f scripts/ci/check_model_tests.py ]; then
-          echo "SKIPPED rule-model-tests: scripts/ci/check_model_tests.py not merged yet (C1)"; exit 0
-        fi
         pip install --quiet --no-cache-dir pyyaml
-        python scripts/ci/check_model_tests.py
+        python scripts/ci/check_dbt_conventions.py
 
   - id: rule-single-definition # B8 (Dev 5)
     name: ${_PY_IMAGE}
