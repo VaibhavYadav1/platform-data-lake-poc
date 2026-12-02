@@ -8,6 +8,7 @@ It does not read existing jobs, usage or billing, and it creates, changes and de
   python scripts/cost_estimator/main.py estimate --config scripts/cost_estimator/example_usage.json --out-dir cost_report
   python scripts/cost_estimator/main.py prices --region us-central1
   python scripts/cost_estimator/main.py forecast --from-actual --days 12 --scenario baseline          (actual usage, read-only)
+  python scripts/cost_estimator/main.py forecast --from-actual --days 12 --export-bigquery            (also publish to the reporting dataset)
 
 Credentials (never in source or arguments): set GCP_BILLING_API_KEY to an API key for the Cloud Billing API, or sign in with
 'gcloud auth application-default login' (optionally set GCP_QUOTA_PROJECT).
@@ -19,10 +20,12 @@ import json
 import os
 import re
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import dashboard_export as de  # noqa: E402
+import dashboard_html as dh  # noqa: E402
 import forecast as fc  # noqa: E402
 import report_generator as rg  # noqa: E402
 import usage_analytics as ua  # noqa: E402
@@ -39,6 +42,14 @@ def make_client() -> CatalogClient:
 
 def make_runner(project: str, location: str):
     return ux.BigQueryRunner(project, location)     # read-only BigQuery access; tests replace this
+
+
+def make_reporting_writer(project: str, location: str, dataset: str):
+    return de.BigQueryWriter(project, dataset, location)     # appends to the reporting dataset (it must already exist); tests replace this
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _set(section: dict, key: str, value) -> None:
@@ -149,11 +160,21 @@ def _check_forecast_args(a) -> None:
         re.compile(a.pipeline_pattern)
     except re.error as e:
         raise InputError("--pipeline-pattern is not a valid regular expression: %s" % e)
+    if a.export_bigquery and a.export_dry_run:
+        raise InputError("give either --export-bigquery (writes to BigQuery) or --export-dry-run (local files only), not both")
+    if a.run_id:
+        if not (a.export_bigquery or a.export_dry_run):
+            raise InputError("--run-id is only used with --export-bigquery or --export-dry-run")
+        try:
+            de.check_run_id(a.run_id)
+        except de.ExportError as e:
+            raise InputError(e.detail)
 
 
 def cmd_forecast(a) -> int:
     """Forecast from ACTUAL usage: extract (read-only), analyse, price each future month with the existing calculator."""
     _check_forecast_args(a)
+    executed_at = now_utc()
     scenarios = fc.build_scenarios(a.scenario, a.custom_growth, a.scenarios_file)
     if a.usage_file:
         try:
@@ -183,9 +204,10 @@ def cmd_forecast(a) -> int:
     query_free_tier = a.free_tier == "enabled"
     if not query_free_tier and a.on_demand_free_tib_used:
         print("warning: --on-demand-free-tib-used is ignored with --free-tier disabled (the allowance is assumed already exhausted)", file=sys.stderr)
-    forecasts = fc.forecast_all(book, base, data.storage.total_bytes if data.storage else 0.0, scenarios, mode=a.growth_mode, months=a.horizon, start_month=start_month,
-                                storage_growth_gib_per_month=a.storage_growth_gib_per_month, free_tib_already_used=a.on_demand_free_tib_used or 0.0,
-                                free_gib_already_used=a.storage_free_gib_used or 0.0, query_free_tier=query_free_tier)
+    storage_bytes = data.storage.total_bytes if data.storage else 0.0
+    kw = dict(mode=a.growth_mode, months=a.horizon, start_month=start_month, storage_growth_gib_per_month=a.storage_growth_gib_per_month,
+              free_tib_already_used=a.on_demand_free_tib_used or 0.0, free_gib_already_used=a.storage_free_gib_used or 0.0)
+    forecasts = fc.forecast_all(book, base, storage_bytes, scenarios, query_free_tier=query_free_tier, **kw)
     options = {"days": a.days, "end": a.end, "source": a.source, "denominator": a.denominator, "exclude_spikes": a.exclude_spikes, "spike_factor": a.spike_factor,
                "growth_mode": a.growth_mode, "scenarios": scenarios, "horizon_months": a.horizon, "storage_growth_gib_per_month": a.storage_growth_gib_per_month,
                "pipeline_pattern": a.pipeline_pattern, "query_free_tier": query_free_tier, "free_tib_already_used_ignored": (not query_free_tier) and bool(a.on_demand_free_tib_used),
@@ -195,6 +217,73 @@ def cmd_forecast(a) -> int:
         for p in rg.write_forecast_outputs(report, a.out_dir):
             print("wrote", p, file=sys.stderr)
     print(json.dumps(report, indent=2, default=str) if a.format == "json" else rg.render_forecast_markdown(report))
+    if a.export_bigquery or a.export_dry_run:
+        # The forecast above is already printed: an export problem must never hide it. The exporter only reshapes finished results; the other free-tier mode is
+        # calculated here, by the existing forecast engine, so the dashboard can compare the two.
+        both = forecasts if a.export_single_free_tier_mode else forecasts + fc.forecast_all(book, base, storage_bytes, scenarios, query_free_tier=not query_free_tier, **kw)
+        return _export(a, de.ExportInput(report, data, profiles, both), executed_at)
+    return 0
+
+
+def _export(a, inp, executed_at) -> int:
+    run_id = a.run_id or de.run_id_from_environment() or de.new_run_id(executed_at)
+    trigger = "cloud_run_job" if os.environ.get("CLOUD_RUN_JOB") else "manual"
+    try:
+        if a.export_dry_run:
+            out = os.path.join(a.out_dir or ".", "dashboard_records")
+            writer = de.JsonlWriter(out)
+        else:
+            writer = make_reporting_writer(a.reporting_project or a.project, a.location, a.reporting_dataset)
+        res = de.publish(writer, inp, run_id, executed_at, trigger)
+    except de.ExportError as e:
+        print("error: export failed at %s: %s" % (e.stage, e.detail), file=sys.stderr)
+        print("The forecast above was calculated and printed; nothing from this export is visible in the dashboard.", file=sys.stderr)
+        return 3
+    except ux.ExtractionError as e:
+        print("error: export failed at setup: %s" % e, file=sys.stderr)
+        return 3
+    if res.status == "ALREADY_PUBLISHED":
+        print("run %s was already published (export %s): nothing was written, so no duplicates" % (res.run_id, res.export_id), file=sys.stderr)
+        return 0
+    where = res.destination
+    print("%s run_id=%s export_id=%s -> %s" % ("dry run:" if a.export_dry_run else "exported:", res.run_id, res.export_id, where), file=sys.stderr)
+    for t in de.ALL_TABLES:
+        print("  %-42s %5d row(s)%s" % (t, res.counts.get(t, 1 if t == de.T_METADATA else 0), "  (verified)" if not a.export_dry_run else ""), file=sys.stderr)
+    return 0
+
+
+def cmd_reporting_ddl(a) -> int:
+    print(de.views_sql() if a.views else de.ddl_sql(a.project, a.reporting_dataset, a.location))
+    return 0
+
+
+def cmd_dashboard_html(a) -> int:
+    """Write a self-contained HTML dashboard from the reporting views (read-only SELECTs). Nothing is written to Google Cloud."""
+    if a.data_json:
+        try:
+            with open(a.data_json, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise InputError("cannot read %s: %s" % (a.data_json, e))
+    else:
+        try:
+            data = dh.fetch(make_runner(a.project, a.location), a.project, a.reporting_dataset)
+        except ux.ExtractionError:
+            raise
+        except Exception as e:
+            raise ux.ExtractionError("reporting views (%s.%s)" % (a.project, a.reporting_dataset), "%s: %s" % (type(e).__name__, str(e)[:240]))
+    if a.save_data:
+        with open(a.save_data, "w", encoding="utf-8") as f:
+            json.dump(data, f, default=dh._enc)
+        print("wrote", a.save_data, file=sys.stderr)
+    html = dh.render(data, now_utc().isoformat(timespec="seconds"), a.project, a.reporting_dataset)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write(html)
+    print("wrote %s (%s KiB): %d run(s), %s rows read from %d views" % (a.out, n(len(html.encode("utf-8")) / 1024, 0), len(data.get("v_runs", [])),
+                                                                         "{:,}".format(sum(len(v) for v in data.values())), len(data)), file=sys.stderr)
+    if not data.get("v_runs"):
+        print("warning: the reporting views hold no completed run, so the page will say there is nothing to show", file=sys.stderr)
     return 0
 
 
@@ -277,7 +366,30 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--save-usage", help="save what was extracted to this JSON file")
     p.add_argument("--out-dir", help="also write forecast.md and forecast.json here")
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    g = p.add_argument_group("dashboard export (optional; the forecast works without it)")
+    g.add_argument("--export-bigquery", action="store_true",
+                   help="after the forecast, append the results to the BigQuery reporting dataset for Looker Studio. The dataset and tables must already exist: this never creates them")
+    g.add_argument("--export-dry-run", action="store_true", help="build and validate the dashboard records and write them as JSON lines under <out-dir>/dashboard_records, without touching BigQuery")
+    g.add_argument("--reporting-dataset", default=de.DEFAULT_DATASET, help="reporting dataset (default %s)" % de.DEFAULT_DATASET)
+    g.add_argument("--reporting-project", help="project of the reporting dataset (default: --project)")
+    g.add_argument("--run-id", help="run id to publish under (default: a new one, or the Cloud Run execution name). Publishing a run id that is already published is a no-op")
+    g.add_argument("--export-single-free-tier-mode", action="store_true",
+                   help="export only the selected --free-tier mode (by default both modes are exported so the dashboard can compare them)")
     p.set_defaults(fn=cmd_forecast)
+
+    p = sub.add_parser("reporting-ddl", help="print the SQL that creates the reporting dataset and tables (or, with --views, the dashboard views). Prints only: nothing is run")
+    p.add_argument("--project", default=ux.DEFAULT_PROJECT); p.add_argument("--location", default=ux.DEFAULT_LOCATION)
+    p.add_argument("--reporting-dataset", default=de.DEFAULT_DATASET)
+    p.add_argument("--views", action="store_true", help="print dashboard/views.sql instead")
+    p.set_defaults(fn=cmd_reporting_ddl)
+
+    p = sub.add_parser("dashboard-html", help="generate a self-contained HTML dashboard from the reporting views (read-only; the file opens offline)")
+    p.add_argument("--out", default=os.path.join("cost_report", "cost_dashboard.html"), help="HTML file to write (default cost_report/cost_dashboard.html)")
+    p.add_argument("--project", default=ux.DEFAULT_PROJECT); p.add_argument("--location", default=ux.DEFAULT_LOCATION)
+    p.add_argument("--reporting-dataset", default=de.DEFAULT_DATASET)
+    p.add_argument("--data-json", help="build the page from rows saved earlier with --save-data instead of reading BigQuery")
+    p.add_argument("--save-data", help="also save the rows read from the views to this JSON file")
+    p.set_defaults(fn=cmd_dashboard_html)
 
     p = sub.add_parser("prices", help="print the BigQuery prices the Catalog API returns for a region")
     p.add_argument("--region", help="default %s" % DEFAULT_REGION)
@@ -289,7 +401,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (InputError, PricingError, ux.ExtractionError, fc.ForecastError) as e:
+    except (InputError, PricingError, ux.ExtractionError, fc.ForecastError, de.ExportError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
 

@@ -17,6 +17,8 @@ import yaml
 from tabulate import tabulate
 
 from billing_catalog import get_pricing
+from terraform_values import (read_terraform_jobs, find_job, read_variable, read_scheduler_cron,
+                              cron_runs_per_hour, active_window)
 from usage_estimator import CostEstimator, JobConfig, CostBreakdown, format_cost, format_number
 
 # Set UTF-8 encoding for stdout on Windows
@@ -49,8 +51,20 @@ def parse_overrides(items: List[str]) -> Dict[str, Dict[str, float]]:
     return result
 
 
-def load_job_configs(config_path: Path, overrides: Dict[str, Dict[str, float]] = None) -> List[JobConfig]:
-    """Load job configurations from YAML, apply --set overrides, derive runs per month."""
+TERRAFORM_FIELDS = ('cpu', 'memory_gib', 'timeout_seconds')
+
+
+def _required_var(tf_paths: List[Path], name: str) -> str:
+    value = read_variable(tf_paths, name)
+    if value is None:
+        raise ValueError(f"Terraform variable '{name}' not found in terraform_files")
+    return value
+
+
+def load_job_configs(config_path: Path, overrides: Dict[str, Dict[str, float]] = None,
+                     use_terraform: bool = True) -> List[JobConfig]:
+    """Load job configurations from YAML, fill cpu/memory/timeout from Terraform, apply --set overrides,
+    derive runs per month. Precedence: --set > Terraform > YAML."""
     overrides = overrides or {}
     try:
         with open(config_path, 'r') as f:
@@ -59,12 +73,41 @@ def load_job_configs(config_path: Path, overrides: Dict[str, Dict[str, float]] =
         if 'jobs' not in data:
             raise ValueError("Configuration file must contain 'jobs' key")
 
+        tf_jobs, tf_paths, window = [], [], {}
+        if use_terraform and data.get('terraform_files'):
+            tf_paths = [(Path(config_path).resolve().parent / p) for p in data['terraform_files']]
+            missing = [str(p) for p in tf_paths if not p.is_file()]
+            if missing:
+                raise ValueError(f"terraform_files not found: {', '.join(missing)}")
+            tf_jobs = read_terraform_jobs([p for p in tf_paths if p.suffix == '.tf'])
+            win = data.get('active_window')
+            if win:
+                window = active_window(_required_var(tf_paths, win['off_variable']),
+                                       _required_var(tf_paths, win['on_variable']))
+
         unknown = set(overrides) - {j['name'] for j in data['jobs']}
         if unknown:
             raise ValueError(f"--set names jobs that are not in the config: {', '.join(sorted(unknown))}")
 
         jobs = []
         for job_data in data['jobs']:
+            tf = find_job(tf_jobs, job_data['name'])
+            if tf:
+                job_data = {**job_data, **{k: tf[k] for k in TERRAFORM_FIELDS if k in tf}}
+            elif tf_jobs:
+                print(f"[NOTE] {job_data['name']}: not found in terraform_files; using YAML values "
+                      f"for {', '.join(TERRAFORM_FIELDS)}", file=sys.stderr)
+            if tf_paths:
+                job_data.update(window)
+                cron = None
+                if 'schedule_variable' in job_data:
+                    cron = _required_var(tf_paths, job_data['schedule_variable'])
+                elif 'scheduler_job' in job_data:
+                    cron = read_scheduler_cron(tf_paths, job_data['scheduler_job'])
+                    if cron is None:
+                        raise ValueError(f"scheduler job '{job_data['scheduler_job']}' not found in terraform_files")
+                if cron:
+                    job_data['runs_per_hour'] = cron_runs_per_hour(cron)
             job_data = {**job_data, **overrides.get(job_data['name'], {})}
 
             per_hour = float(job_data.get('runs_per_hour', 0))
@@ -359,7 +402,7 @@ Examples:
     )
     parser.add_argument(
         '--output',
-        choices=['table', 'json', 'csv'],
+        choices=['table', 'json', 'csv', 'html'],
         default='table',
         help='Output format (default: table)'
     )
@@ -389,6 +432,18 @@ Examples:
              '. Example: --set poc-dbt-runner-dev.cpu=4 --set poc-dbt-runner-dev.memory_gib=8'
     )
     parser.add_argument(
+        '--history',
+        default=os.path.join('cost_report', 'cloud_run_history.json'),
+        metavar='FILE',
+        help='With --output html: JSON file that keeps every run, so the page can compare runs '
+             '(default: cost_report/cloud_run_history.json)'
+    )
+    parser.add_argument(
+        '--no-terraform',
+        action='store_true',
+        help='Ignore terraform_files and use only the cpu/memory_gib/timeout_seconds written in the YAML'
+    )
+    parser.add_argument(
         '--out',
         metavar='FILE',
         help='Write the result to FILE (UTF-8) instead of printing it'
@@ -404,12 +459,15 @@ Examples:
     # Load job configurations
     config_path = Path(args.config)
     overrides = parse_overrides(args.overrides)
-    jobs = load_job_configs(config_path, overrides)
-    
+    jobs = load_job_configs(config_path, overrides, use_terraform=not args.no_terraform)
+
     if not jobs:
         print("Error: No jobs found in configuration file", file=sys.stderr)
         sys.exit(1)
     
+    # Bill API calls to --project unless the caller chose a quota project (ADC may point at another project and give a 403)
+    os.environ.setdefault('GOOGLE_CLOUD_QUOTA_PROJECT', args.project)
+
     # Fetch live pricing from the Billing Catalog API
     try:
         pricing = get_pricing(args.region)
@@ -434,6 +492,16 @@ Examples:
         text = format_table_output(jobs, breakdowns, pricing)
     elif args.output == 'json':
         text = format_json_output(jobs, breakdowns, pricing)
+    elif args.output == 'html':
+        import html_report
+        run = html_report.build_run(jobs, breakdowns, pricing, args.region, args.project,
+                                    live_durations=args.live_durations, include_free_tier=not args.no_free_tier)
+        history = html_report.load_history(args.history)
+        history.append(run)
+        html_report.save_history(args.history, history)
+        text = html_report.render(history)
+        args.out = args.out or 'cloud_run_cost.html'      # a page is a file: never dump it to the terminal
+        print(f"Saved run {len(history[-html_report.MAX_RUNS:])} to {args.history}", file=sys.stderr)
     else:
         text = format_csv_output(jobs, breakdowns, pricing)
 

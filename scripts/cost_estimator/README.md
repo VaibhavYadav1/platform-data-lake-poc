@@ -87,6 +87,10 @@ An explicit setting for the **on-demand query** allowance (1 TiB a month). The d
 
 The setting changes nothing else: the same usage, growth and storage price are used, and the **storage** allowance (first 10 GiB-months) applies in both modes. With it `disabled`, the final query cost equals the `enabled` run's "query cost before free tier". Each forecast month shows bytes billed, the query cost before free tier, the free-tier deduction, the final query cost, the storage cost and the total, and the report states the mode in its own section. Quarter and year totals are sums of the months. `estimate` (manual) is untouched and always applies the free tier.
 
+### Publishing a forecast to a Looker Studio dashboard (`--export-bigquery`)
+
+`forecast --export-bigquery` also appends the results, as dashboard-ready rows, to the BigQuery dataset `cost_estimator_reporting`, which Looker Studio reads through views. The exporter only reshapes finished results (it prices nothing), appends with load jobs, never overwrites or deletes, never creates the dataset or tables, and makes a run visible only after a final commit row, so a failed or retried export cannot show partial or duplicate data. `--export-dry-run` builds and validates the same records as local files. The dataset, tables, views and Looker Studio report **do not exist yet**: see `dashboard/README.md` (architecture, tables, run management), `dashboard/LOOKER_STUDIO_SETUP.md`, `dashboard/AUTOMATION_AND_SECURITY.md`, and `python scripts/cost_estimator/main.py reporting-ddl` for the SQL.
+
 ### Not in a forecast
 
 Streaming inserts, the Storage API, Enterprise Edition and BI Engine. No reservation is configured on the project, and slot milliseconds are not a billing quantity, so no reservation charge is inferred; `estimate` still covers Enterprise and BI Engine from inputs you give. The report ends with **Actual versus estimated**, which keeps four figures apart: **A** what the billing export billed (gross, credits and net, for query processing and for all BigQuery SKUs), **B** the estimated query cost before the free tier, **C** the estimated query cost after the free tier (the monthly allowance is consumed by every day of the month in date order, compared or not), and **D** the first forecast month in the selected free-tier mode. The export prices usage inside the free tier at zero, so the actual query gross is comparable with C, never with B, and net (after credits) is never comparable with a list-price estimate. Days without billing data are named, and an incomplete export produces a warning.
@@ -190,6 +194,8 @@ pricing_api.py       Catalog API client, SKU rules, price book, errors
 usage_inputs.py      expected usage: parsing, unit conversion, validation
 cost_calculator.py   the four cost components and the monthly and annual totals
 report_generator.py  Markdown and JSON "Estimated Future Cost" report, and the forecast-from-actual report
+dashboard_export.py  dashboard-ready BigQuery rows from a finished forecast: schemas, append-only publish with a commit marker
+dashboard/           schema.sql, views.sql, and the Looker Studio, automation and security documents
 usage_extract.py     read-only extraction: jobs, slots, current storage (__TABLES__), billing export
 usage_analytics.py   daily records, baselines (mean, median, peak, P95), spikes, profiles, data sufficiency
 forecast.py          scenarios x months, priced by cost_calculator; actual-versus-estimated comparison

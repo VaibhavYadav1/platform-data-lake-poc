@@ -23,8 +23,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-DEFAULT_PROJECT = "gks-datalake-poc2-dev"
-DEFAULT_LOCATION = "us-central1"
+from terraform_values import terraform_default
+
+DEFAULT_PROJECT = terraform_default("project_id", "gks-datalake-poc2-dev")   # terraform/shared/terraform.tfvars
+DEFAULT_LOCATION = terraform_default("region", "us-central1")                # terraform/shared/terraform.tfvars
+# The billing export dataset is not managed by Terraform, so this stays a literal.
 DEFAULT_BILLING_TABLE = "gks-datalake-poc2-dev.billing_export.gcp_billing_export_v1_014E34_84D3B1_696BF1"
 QUOTA_PROJECT_ENV = "GCP_QUOTA_PROJECT"
 JOB_FILTER = "job_type = 'QUERY' AND IFNULL(statement_type, '') != 'SCRIPT'"
@@ -141,6 +144,14 @@ class BigQueryRunner:
             creds = creds.with_quota_project(os.environ.get(QUOTA_PROJECT_ENV) or project)
         self._bq = bigquery
         self._client = bigquery.Client(project=project, credentials=creds)
+
+    @property
+    def client(self):
+        return self._client
+
+    @property
+    def bq(self):
+        return self._bq
 
     def query(self, sql: str, params: dict | None = None) -> list:
         qp = []

@@ -1,7 +1,9 @@
 """Constants for the BigQuery Future Cost Estimator. Nothing here is a price: prices come from the Cloud Billing Catalog API."""
 from __future__ import annotations
 
-DEFAULT_REGION = "us-central1"
+from terraform_values import terraform_default
+
+DEFAULT_REGION = terraform_default("region", "us-central1")      # terraform/shared/terraform.tfvars
 CURRENCY = "USD"
 
 # Cloud Billing Catalog API services that carry BigQuery prices.
