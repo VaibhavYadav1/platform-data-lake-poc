@@ -91,7 +91,9 @@ def lineage_api_enabled(project: str) -> bool:
     from google.cloud import service_usage_v1
 
     service = service_usage_v1.ServiceUsageClient().get_service(
-        name=f"projects/{project}/services/datalineage.googleapis.com"
+        request=service_usage_v1.GetServiceRequest(
+            name=f"projects/{project}/services/datalineage.googleapis.com"
+        )
     )
     return service.state == service_usage_v1.State.ENABLED
 
