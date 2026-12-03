@@ -225,6 +225,14 @@ resource "google_cloud_scheduler_job" "simulator_tick" {
   depends_on = [google_cloud_run_v2_job_iam_member.orchestrator_runs_simulator]
 }
 
+# A9: BigQuery Data Transfer API for the derived_alert scheduled query
+resource "google_project_service" "bigquerydatatransfer" {
+  project = var.project_id
+  service = "bigquerydatatransfer.googleapis.com"
+
+  disable_on_destroy = false
+}
+
 # A9: derived_alert scheduled query runs hourly as sa-simulator
 resource "google_bigquery_data_transfer_config" "derived_alert" {
   project                = var.project_id
@@ -240,6 +248,7 @@ resource "google_bigquery_data_transfer_config" "derived_alert" {
   }
 
   depends_on = [
+    google_project_service.bigquerydatatransfer,
     google_bigquery_dataset.sim_g2_datalake,
     google_bigquery_dataset_iam_member.simulator_writes_datalake,
     google_project_iam_member.simulator_bq_job_user,
