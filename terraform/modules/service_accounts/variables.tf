@@ -41,9 +41,10 @@ variable "security_test_runners" {
 
 variable "human_readers" {
   description = <<-EOT
-    People who read wh_<env> with their own Google account: the internal analyst and the two Looker
-    Studio users (D10), e.g. "user:a@b.com". Shared scope gives them job user at project level only;
-    env scope gives them viewer on wh_<env>. Remove the Looker users after the D10 check.
+    People who read wh_<env> with their own Google account: the internal analyst and the Looker Studio
+    viewers (D10), best as one group, e.g. "group:x@googlegroups.com". Shared scope gives them job user at
+    project level only; env scope gives them viewer on wh_<env> and sec_<env>. Rows stay limited by
+    g2.store_access: a member without a row sees 0 rows.
   EOT
   type        = list(string)
   default     = []

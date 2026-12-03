@@ -32,7 +32,7 @@ The identities, dataset grants and rules are those of `access-matrix.md` section
 | Change | Why |
 |---|---|
 | Tenant readers have viewer on `sec_dev`, and `map_tenant_access` holds `SHA-256(lower(email))`, not emails | Spike 1: the tenant policy reads the mapping as the reader, and neither a row policy on the mapping nor a view in its place is allowed |
-| The two Looker Studio test accounts are in `tenant_principals` and `human_readers` | D10 on `wh_dev`. Remove after the screenshots (section 7, item 6) |
+| Looker Studio viewers are one Google Group (`gks-poc-looker-viewers@googlegroups.com`) in `tenant_principals` and `human_readers` | D10 on `wh_dev`; kept for demos. Onboarding is group membership plus one `g2.store_access` row (section 7, item 6) |
 | The security-suite runner may impersonate `sa-test-app` (applied, PR #15) | D5 case 4 checks, as `sa-test-app`, that it reaches the two app identities |
 | `writers_exist = true`, `writer_envs = ["dev"]`, `crm_landing_dataset = "raw_crm"` in `terraform/shared/terraform.tfvars` (applied, PR #15) | The dbt writer must read tagged columns in full before D9 tags anything; `sa-pii-probe` needs read on `raw_crm` for case 5 |
 
@@ -174,7 +174,7 @@ table it creates). Re-run it whenever Datastream or the loader recreates a table
 
 | Decision | Recommendation |
 |---|---|
-| Who may be a tenant user without a code change | Grant `rls_tenant` and `human_readers` to one Google Group instead of individual emails; `g2.store_access` alone then decides the tenant, and onboarding is group membership plus one row |
+| Who may be a tenant user without a code change | Done (item 6): `rls_tenant` and `human_readers` name one Google Group; `g2.store_access` alone decides the tenant, and onboarding is group membership plus one row |
 | When fact rows get their tenant | At the daily full load. Until the DQ39 fix merges, run a one-off full rebuild with `publish.py --all` once, or accept that only new fact rows are visible to tenants |
 | Looker Studio credentials | Viewer's credentials only (no Workspace organization for service-account credentials) |
 
@@ -182,7 +182,7 @@ table it creates). Re-run it whenever Datastream or the loader recreates a table
 
 | # | Item | Needs | Unblocks |
 |---|---|---|---|
-| 6 | Looker accounts: kept for demos; optionally replace the two emails with one Google Group | a group address, a merge | onboarding without code changes |
+| 6 | Looker viewers group: config switched to `group:gks-poc-looker-viewers@googlegroups.com`; create the group and add the two accounts, then merge and apply | the group, a merge, `terraform apply`, one publish | onboarding without code changes |
 | 8 | `int` checks (AT-29, AT-31, AT-35); add `int` to `writer_envs` before tagging there | `int` environment (POC E) | sign-off in `int` |
 
 Done since the first draft: item 4 (PR #22), item 5 (D6, 3 Dec, section 3), item 7 (case 7, 3 Dec, section 4).

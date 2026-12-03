@@ -144,9 +144,15 @@ python scripts/security/load_token_key.py --env dev
    - Internal analyst (team member)
    - `sa-tenant-a-user`
    - `sa-tenant-b-user`
-   - Two team members mapped to tenants A and B (listed in `human_readers` in `terraform/shared/terraform.tfvars` and `terraform/env/dev.tfvars`)
+   - The Looker viewers group `gks-poc-looker-viewers@googlegroups.com` (in `human_readers` in `terraform/shared/terraform.tfvars` and `terraform/env/dev.tfvars`, and in `tenant_principals` in `orchestration/publish/config.dev.yaml`)
 
-**After screenshots / verification:** Remove the temporary test accounts from `human_readers` (`terraform/shared/terraform.tfvars`, `terraform/env/dev.tfvars`) and `tenant_principals` (`orchestration/publish/config.<env>.yaml`), and delete any `map_tenant_access` test rows.
+**Add a tenant viewer (no code change):**
+1. Add the person's Google account to the group (groups.google.com → the group → Members → Add members).
+2. Map them to a tenant: insert one `g2.store_access` row (`python -m simulator store-access-seed`, or an `INSERT` in Cloud SQL Studio) with their email and tenant account id.
+3. Wait for the next micro-batch (or run it). Until their row arrives they see 0 rows: membership alone shows nothing.
+4. Share the report with them (or with the group once).
+
+**Remove a viewer:** delete their `g2.store_access` row (0 rows after the next micro-batch, as in D6) and remove them from the group.
 
 **Record the report URL** in your notes. This is used for AT-24 and D10.
 

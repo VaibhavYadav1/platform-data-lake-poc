@@ -23,9 +23,10 @@ tenant_principals:
   - serviceAccount:sa-tenant-b-user@gks-datalake-poc2-dev.iam.gserviceaccount.com
   - serviceAccount:sa-app-tenant-a@gks-datalake-poc2-dev.iam.gserviceaccount.com
   - serviceAccount:sa-app-tenant-b@gks-datalake-poc2-dev.iam.gserviceaccount.com
-  # Looker Studio users (D10, F5): add for the check, then remove. Mapped in g2.store_access to ACC00001 / ACC00005.
-  - user:shreyashpatil21121999@gmail.com
-  - user:shreyashpatil3493@gmail.com
+  # Looker Studio viewers (D10, F5): one Google Group, not individual emails. The policy still filters on
+  # each member's own email (SESSION_USER()), so membership only lets a person in; their g2.store_access row
+  # decides the tenant, and a member with no row sees 0 rows. Onboarding: add to the group + one store_access row.
+  - group:gks-poc-looker-viewers@googlegroups.com
 
 # Fail when tenant-scoped tables exist but no policy SQL does. Keep true.
 require_policies: true

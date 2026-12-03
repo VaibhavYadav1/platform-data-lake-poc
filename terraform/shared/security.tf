@@ -9,7 +9,7 @@ variable "security_test_runners" {
 }
 
 variable "human_readers" {
-  description = "Internal analyst and the two Looker Studio users (D10), e.g. \"user:a@b.com\". Project job user only."
+  description = "Internal analyst and the Looker Studio viewers group (D10), e.g. \"group:x@googlegroups.com\" or \"user:a@b.com\". Project job user only."
   type        = list(string)
   default     = []
 }
