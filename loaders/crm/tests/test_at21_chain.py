@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import crm_loader  # noqa: E402
 from crm_loader import FILE_TABLE, HELD, LOADED, State, TABLES, TS_FORMAT  # noqa: E402
+from fake_lock import FakeLockMixin  # noqa: E402
 
 BUCKET, PREFIX = "b", "crm"
 N_ACCOUNTS = 100
@@ -119,7 +120,7 @@ class FakeBucket:
         return [b for name, b in sorted(self.objects.items()) if name.startswith(prefix)]
 
 
-class FakeWarehouse:
+class FakeWarehouse(FakeLockMixin):
     """raw_crm in memory. load_csv reads the file from the fake bucket, so the loaded row counts and the account
     pairs the guard compares against are the real ones."""
 

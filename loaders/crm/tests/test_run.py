@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import crm_loader  # noqa: E402
 from crm_loader import FAILED, HELD, LOADED, State  # noqa: E402
+from fake_lock import FakeLockMixin  # noqa: E402
 
 ARGS = ("b", "crm", "p", "d", "l")
 
@@ -20,7 +21,7 @@ def ts(h):
     return datetime(2026, 11, 26, h, tzinfo=timezone.utc)
 
 
-class FakeWarehouse:
+class FakeWarehouse(FakeLockMixin):
     """Landing tables as {export_ts: {file: rows}} and a log as a list; the same calls as Warehouse."""
 
     def __init__(self, states=None, accounts=None):
