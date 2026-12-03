@@ -100,6 +100,13 @@ def guard_trips(ratio: float | None, threshold: float = THRESHOLD) -> bool:
     return ratio is not None and ratio > threshold
 
 
+def guard_event(export_name: str, ratio: float) -> dict:
+    """The log line for a held export (DQ42). Cloud Run turns a JSON line on stdout into jsonPayload and its "severity"
+    key into the log severity. The log metric crm_guard_tripped counts only severity>=ERROR
+    (terraform/modules/monitoring), so without the key the line is logged at DEFAULT severity and the alert never fires."""
+    return {"severity": "ERROR", "event": "crm_guard_tripped", "export_ts": export_name, "change_ratio": round(ratio, 4)}
+
+
 def read_account_pairs(csv_bytes: bytes) -> set[tuple[str, datetime | None]]:
     reader = csv.DictReader(io.StringIO(csv_bytes.decode("utf-8")))
     return {(r["account_id"], parse_ts(r["updated_at"])) for r in reader}
@@ -262,7 +269,7 @@ def run(bucket: str, prefix: str, project: str, dataset: str, location: str, app
             expected_rows = {n: check_csv(n, data, ts) for n, data in contents.items()}
             ratio = change_ratio(wh.last_loaded_accounts(states), read_account_pairs(contents["account.csv"]))
             if guard_trips(ratio) and not approved:
-                print(json.dumps({"event": "crm_guard_tripped", "export_ts": name, "change_ratio": round(ratio, 4)}))
+                print(json.dumps(guard_event(name, ratio)))
                 wh.log(ts, folder, HELD, file_count=3, ratio=ratio,
                        error=f"change ratio {ratio:.2f} is above {THRESHOLD}; run --approve export_ts={name}")
                 print(f"{name}: HELD (change ratio {ratio:.2f}); nothing loaded")

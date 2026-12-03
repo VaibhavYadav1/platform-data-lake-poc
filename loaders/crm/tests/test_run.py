@@ -1,5 +1,7 @@
 """run(): exactly-once loading, the HELD stop, retries. GCS and BigQuery are replaced by in-memory fakes.
 Run: python -m pytest loaders/crm/tests"""
+import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,3 +161,83 @@ def test_an_export_without_a_manifest_is_never_seen():
             return [Blob("crm/export_ts=20261126T070000Z/account.csv"), Blob("crm/export_ts=20261126T070000Z/store.csv")]
 
     assert crm_loader.discover(Gcs(), "b", "crm") == {}
+
+
+# ---------------------------------------------------------------- DQ42: the alert event carries severity ERROR
+
+MONITORING = Path(__file__).resolve().parents[3] / "terraform" / "modules" / "monitoring" / "main.tf"
+SEVERITIES = ["DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY"]
+
+
+def json_lines(text):
+    out = []
+    for line in text.splitlines():
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            out.append(parsed)
+    return out
+
+
+def counted_by_the_log_metric(entry):
+    """The filter of google_logging_metric.event in terraform/modules/monitoring, applied to one log entry:
+    jsonPayload.event="<name>" AND severity>=ERROR. A JSON line without a severity key is logged as DEFAULT."""
+    text = MONITORING.read_text(encoding="utf-8")
+    assert re.search(r'filter\s*=\s*"jsonPayload\.event=\\"\$\{each\.key\}\\" AND severity>=ERROR"', text)
+    severity = entry.get("severity", "DEFAULT")
+    return entry.get("event") == "crm_guard_tripped" and SEVERITIES.index(severity) >= SEVERITIES.index("ERROR")
+
+
+def test_the_guard_event_is_an_error_with_the_fields_the_alert_needs():
+    event = crm_loader.guard_event("20261126T070000Z", 0.60784)
+    assert event == {"severity": "ERROR", "event": "crm_guard_tripped", "export_ts": "20261126T070000Z", "change_ratio": 0.6078}
+
+
+def test_a_held_export_prints_one_error_event_and_the_plain_hold_line(env, monkeypatch, capsys):
+    env.folders = [ts(7)]
+    wh = FakeWarehouse(states={ts(6): State(LOADED, False)}, accounts={ts(6): {("a", None)}})
+    use(monkeypatch, wh)
+    monkeypatch.setattr(crm_loader, "change_ratio", lambda prev, cur: 0.9)
+    assert crm_loader.run(*ARGS, None) == 0
+    out = capsys.readouterr().out
+    events = json_lines(out)
+    assert events == [{"severity": "ERROR", "event": "crm_guard_tripped", "export_ts": "20261126T070000Z", "change_ratio": 0.9}]
+    assert "HELD (change ratio 0.90); nothing loaded" in out      # the readable line is still printed
+
+
+def test_the_event_printed_by_run_is_counted_by_the_alert_metric(env, monkeypatch, capsys):
+    env.folders = [ts(7)]
+    wh = FakeWarehouse(states={ts(6): State(LOADED, False)}, accounts={ts(6): {("a", None)}})
+    use(monkeypatch, wh)
+    monkeypatch.setattr(crm_loader, "change_ratio", lambda prev, cur: 0.51)
+    crm_loader.run(*ARGS, None)
+    (event,) = json_lines(capsys.readouterr().out)
+    assert counted_by_the_log_metric(event)
+
+
+def test_without_a_severity_the_event_would_not_be_counted():
+    """What the loader printed before the fix: logged at DEFAULT, below the metric's ERROR threshold."""
+    old = {"event": "crm_guard_tripped", "export_ts": "20261126T070000Z", "change_ratio": 0.9}
+    assert not counted_by_the_log_metric(old)
+    assert counted_by_the_log_metric({**old, "severity": "ERROR"})
+
+
+def test_only_the_guard_event_is_a_json_line_so_nothing_else_counts_toward_the_alert(env, monkeypatch, capsys):
+    env.folders = [ts(7), ts(8)]
+    wh = FakeWarehouse(states={ts(6): State(LOADED, False)})
+    use(monkeypatch, wh)
+    crm_loader.run(*ARGS, None)                      # a normal load: ratio None, nothing is held
+    assert json_lines(capsys.readouterr().out) == []
+
+
+def test_an_approved_export_loads_without_raising_the_event_again(env, monkeypatch, capsys):
+    env.folders = [ts(7)]
+    wh = FakeWarehouse(states={ts(7): State(HELD, True)}, accounts={ts(6): {("a", None)}})
+    use(monkeypatch, wh)
+    monkeypatch.setattr(crm_loader, "change_ratio", lambda prev, cur: 0.9)
+    assert crm_loader.run(*ARGS, None) == 0
+    assert set(wh.loads) == {ts(7)}
+    assert json_lines(capsys.readouterr().out) == []
+
