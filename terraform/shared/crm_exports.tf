@@ -5,9 +5,11 @@
 #
 # This stack is the only owner of the poc-crm-loader job (terraform/env must not define it). The loader needs explicit
 # arguments (--bucket ...): it reads no environment variables, so a start without them exits with code 2.
-# poc-crm-loader-hourly (below) starts the loader alone, once an hour at minute 10 (the simulator writes at minute 0-4).
-# The micro-batch workflow (run_crm_loader) also calls the job, with the same arguments. Run only one of the two
-# callers at a time: two loaders at once can double an export (there is no lock yet).
+# The one trigger of the loader is the micro-batch workflow (poc-micro-batch-<env>, step load_crm; run_crm_loader is true
+# in dev and false in int). It passes the same arguments as the job's own defaults below: --bucket, --prefix crm, --project.
+# A separate hourly Scheduler job, poc-crm-loader-hourly, used to be defined here. It was removed so that two callers can
+# never run the loader at once (docs/poc2/POC-B-pending-changes.md, H-a). There is still no lock: a manual run or an
+# --approve run can overlap a scheduled one.
 #
 # The bucket is separate from gks-datalake-poc2-dev-crm-test, which stays for hand tests. Nothing here touches that bucket.
 
@@ -108,43 +110,16 @@ resource "google_cloud_run_v2_job" "crm_loader" {
   depends_on = [google_storage_bucket_iam_member.crm_loader_reads_exports]
 }
 
-# The scheduler calls the job's :run endpoint as sa-orchestrator (same pattern as poc-simulator-tick)
+# Job-level run.invoker for sa-orchestrator. It was added for the Scheduler job poc-crm-loader-hourly, which called the
+# job's :run endpoint directly. The micro-batch workflow does not need it: sa-orchestrator already runs Cloud Run jobs
+# with arguments through the project-level roles/run.developer (terraform/modules/workflows/night_off.tf). The binding is
+# kept for now, because removing an IAM binding is decided separately (docs/poc2/POC-B-pending-changes.md, section K).
 resource "google_cloud_run_v2_job_iam_member" "orchestrator_runs_crm_loader" {
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_job.crm_loader.name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${var.orchestrator_service_account_email}"
-}
-
-resource "google_cloud_scheduler_job" "crm_loader_hourly" {
-  project     = var.project_id
-  region      = var.region
-  name        = "poc-crm-loader-hourly"
-  description = "Loads new CRM exports into raw_crm at minute 10 of every hour. Pause: gcloud scheduler jobs pause poc-crm-loader-hourly"
-  schedule    = "10 * * * *"
-  time_zone   = "Etc/UTC"
-  paused      = true # created paused; resumed by hand after the bucket, the image and one manual run are checked
-
-  attempt_deadline = "60s"
-  retry_config {
-    retry_count = 0 # the next hour is the retry; the loader is safe to re-run
-  }
-
-  http_target {
-    http_method = "POST"
-    uri         = "https://run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.crm_loader.name}:run"
-    oauth_token {
-      service_account_email = var.orchestrator_service_account_email
-      scope                 = "https://www.googleapis.com/auth/cloud-platform"
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [paused] # pause and resume are done with gcloud
-  }
-
-  depends_on = [google_cloud_run_v2_job_iam_member.orchestrator_runs_crm_loader]
 }
 
 output "crm_exports_bucket" {

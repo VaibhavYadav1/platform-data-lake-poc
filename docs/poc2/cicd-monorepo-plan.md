@@ -70,7 +70,7 @@ push to main
 
 Other live jobs: `hello-job` isn't in Terraform. It's probably left over from a test (see C4).
 
-Schedulers that run these images: `poc-simulator-tick` (**ENABLED**, every 5 min), `poc-micro-batch-dev` (ENABLED, every 15 min), `poc-crm-loader-hourly` (PAUSED).
+Schedulers that run these images: `poc-simulator-tick` (**ENABLED**, every 5 min), `poc-micro-batch-dev` (ENABLED, every 15 min; it also starts the CRM loader). `poc-crm-loader-hourly` (PAUSED) is removed from Terraform and is deleted by the next apply; the micro-batch is the only loader trigger (docs/poc2/POC-B-pending-changes.md, H-a).
 
 ### 2.2 Cloud Build triggers
 
@@ -344,7 +344,7 @@ Optional upgrade: run the database tests too, by adding a `postgres:16` step sta
 - test: `pip install -r loaders/crm/requirements.txt pytest` and then `python -m pytest loaders/crm -q`. Treat exit code 5 (no tests collected) as a pass, like `pr.yaml` does.
 - build: `docker build -f loaders/crm/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA -t "$$img:$COMMIT_SHA" -t "$$img:latest" loaders/crm`, with `_IMAGE: crm-loader`.
 - deploy: `gcloud run jobs update poc-crm-loader ...`.
-- **No smoke run.** The loader needs `--bucket/--prefix/--project` arguments and writes `raw_crm`. The hourly scheduler or workflow runs it.
+- **No smoke run.** The loader needs `--bucket/--prefix/--project` arguments and writes `raw_crm`. The micro-batch workflow runs it.
 
 **3d. `cloudbuild/deploy-dbt-runner.yaml`**:
 - build: context is the **repo root**: `docker build -f dbt/Dockerfile --build-arg GIT_SHA=$COMMIT_SHA -t "$$img:$COMMIT_SHA" -t "$$img:latest" .`, with `_IMAGE: dbt-runner`.
