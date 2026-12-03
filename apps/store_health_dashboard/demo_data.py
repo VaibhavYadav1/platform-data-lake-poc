@@ -10,6 +10,8 @@ import datetime as dt
 import random
 from typing import Any
 
+from .queries import build_last_run_meta
+
 BRANDS = [
     ("ALPHA FOODS", "ALPHA HOLDINGS"),
     ("ALPHA MARKET", "ALPHA HOLDINGS"),
@@ -390,6 +392,102 @@ def generate_demo_bundle(days: int = 30, tenant: str | None = None) -> dict[str,
     current_issues.sort(key=lambda r: (color_rank[r["issue_color"]], not bool(r["main_door_indicator"]), -r["age_minutes"]))
     downtime_intervals.sort(key=lambda r: (not r["is_ongoing"], -r["downtime_minutes"], r["downtime_start"]))
 
+    # Simulated last micro-batch run warehouse ingestion metrics
+    demo_inv = "demo-microbatch-001"
+    run_loaded = now + dt.timedelta(seconds=42)
+    run_src = now - dt.timedelta(seconds=18)
+    run_published = now + dt.timedelta(seconds=68)
+    feed_specs = [
+        ("fct_wheel_event", "Wheel Events", "g2_datalake", "incremental", 1120, 4200, 18),
+        ("fct_alert_history", "G2 Alert History", "g2", "incremental", 128, 6500, 14),
+        ("fct_alert", "G2 Alerts", "g2", "incremental", 114, 2240, 14),
+        ("fct_case", "LPOS Cases", "lpos", "incremental", 22, 250, 95),
+        ("fct_work_order", "CRM Work Orders", "crm", "full_rebuild", len(work_orders), len(work_orders), 1800),
+    ]
+    last_run_ingestion: list[dict[str, Any]] = []
+    for tbl, lbl, src_sys, mode_lbl, last_n, tot_n, lag_s in feed_specs:
+        scaled_last = last_n if mode_lbl == "full_rebuild" else max(1, int(round(last_n * scale)))
+        scaled_tot = max(scaled_last, int(round(tot_n * scale)) if mode_lbl != "full_rebuild" else tot_n)
+        last_run_ingestion.append({
+            "invocation_id": demo_inv,
+            "snapshot_ts": now.isoformat(),
+            "dbt_loaded_at": run_loaded.isoformat(),
+            "source_updated_at": run_src.isoformat(),
+            "table_name": tbl,
+            "source_label": lbl,
+            "source_system": src_sys,
+            "load_mode": mode_lbl,
+            "last_run_rows": scaled_last,
+            "total_rows": scaled_tot,
+            "last_loaded_at": run_loaded.isoformat(),
+            "latest_source_at": (now - dt.timedelta(seconds=lag_s)).isoformat(),
+        })
+
+    recent_runs: list[dict[str, Any]] = []
+    for idx in range(6):
+        r_loaded = run_loaded - dt.timedelta(minutes=15 * idx)
+        r_src = r_loaded - dt.timedelta(minutes=1 if idx == 0 else 28)
+        a_n = max(1, int(round((114 if idx == 0 else rng.randint(24, 44)) * scale)))
+        h_n = max(1, int(round((128 if idx == 0 else rng.randint(32, 54)) * scale)))
+        w_n = max(1, int(round((1120 if idx == 0 else rng.randint(280, 650)) * scale)))
+        c_n = max(1, int(round((22 if idx == 0 else rng.randint(6, 14)) * scale)))
+        recent_runs.append({
+            "invocation_id": demo_inv if idx == 0 else f"demo-microbatch-{idx + 1:03d}",
+            "dbt_loaded_at": r_loaded.isoformat(),
+            "source_updated_at": r_src.isoformat(),
+            "alerts_rows": a_n,
+            "history_rows": h_n,
+            "wheel_rows": w_n,
+            "case_rows": c_n,
+            "total_rows": a_n + h_n + w_n + c_n,
+        })
+
+    sample_stores = store_health[: min(8, len(store_health))]
+    last_run_events: list[dict[str, Any]] = []
+    for idx, st in enumerate(sample_stores):
+        ev_at = run_src - dt.timedelta(seconds=idx * 17)
+        last_run_events.append({
+            "source_system": "g2",
+            "record_type": "Alert Incident",
+            "record_id": f"INC-DEMO-{100 + idx}",
+            "tenant_id": st["tenant_id"],
+            "store_id": st["store_id"],
+            "detail": f"{st['driving_alert_name'] or 'Low Wheel Events'} · In Review (P2)",
+            "event_time": ev_at.isoformat(),
+            "source_updated_at": ev_at.isoformat(),
+            "dbt_loaded_at": run_loaded.isoformat(),
+        })
+        last_run_events.append({
+            "source_system": "g2_datalake",
+            "record_type": "Wheel Event",
+            "record_id": f"WE-DEMO-{200 + idx}",
+            "tenant_id": st["tenant_id"],
+            "store_id": st["store_id"],
+            "detail": f"{'EXIT_ATTEMPT' if idx % 3 == 0 else 'UNLOCK'} · W-{st['store_id']}-0{(idx % 5) + 1}",
+            "event_time": (ev_at - dt.timedelta(seconds=5)).isoformat(),
+            "source_updated_at": (ev_at - dt.timedelta(seconds=5)).isoformat(),
+            "dbt_loaded_at": run_loaded.isoformat(),
+        })
+    for idx, c_row in enumerate(loss_cases[: min(4, len(loss_cases))]):
+        c_at = run_src - dt.timedelta(minutes=2 + idx)
+        last_run_events.append({
+            "source_system": "lpos",
+            "record_type": "LPOS Case",
+            "record_id": c_row["case_id"],
+            "tenant_id": c_row["tenant_id"],
+            "store_id": c_row["store_id"],
+            "detail": f"{c_row['case_status']} · CASE_UPDATED (${c_row['loss_amount']:.2f})",
+            "event_time": c_at.isoformat(),
+            "source_updated_at": c_at.isoformat(),
+            "dbt_loaded_at": run_loaded.isoformat(),
+        })
+    last_run_events.sort(key=lambda r: r["source_updated_at"], reverse=True)
+    last_run_meta = build_last_run_meta(
+        last_run_ingestion,
+        published_at=run_published.isoformat(),
+        publish_run_id="demo-dbt-runner-run",
+    )
+
     return {
         "mode": "demo",
         "project": "gks-datalake-poc2-dev",
@@ -405,4 +503,8 @@ def generate_demo_bundle(days: int = 30, tenant: str | None = None) -> dict[str,
         "alert_trend_weekly": alert_trend_weekly,
         "work_orders": work_orders,
         "loss_cases": loss_cases,
+        "last_run_ingestion": last_run_ingestion,
+        "recent_runs": recent_runs,
+        "last_run_events": last_run_events,
+        "last_run_meta": last_run_meta,
     }

@@ -267,6 +267,240 @@ CATALOG: dict[str, tuple[str, tuple[str, ...]]] = {
         """,
         ("date_from", "date_to"),
     ),
+    "last_run_ingestion": (
+        """
+        WITH latest_run AS (
+          SELECT
+            ANY_VALUE(_dbt_invocation_id) AS invocation_id,
+            MAX(snapshot_ts) AS snapshot_ts,
+            MAX(_dbt_loaded_at) AS dbt_loaded_at,
+            MAX(_source_updated_at) AS source_updated_at
+          FROM `{wh}.mv_store_health`
+        ),
+        feeds AS (
+          SELECT
+            'fct_alert' AS table_name,
+            'G2 Alerts' AS source_label,
+            'g2' AS source_system,
+            'incremental' AS load_mode,
+            COUNTIF(f._dbt_invocation_id = lr.invocation_id) AS last_run_rows,
+            COUNT(*) AS total_rows,
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._dbt_loaded_at, NULL)) AS last_loaded_at,
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._source_updated_at, NULL)) AS latest_source_at
+          FROM `{wh}.fct_alert` f
+          CROSS JOIN latest_run lr
+          WHERE f.alert_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          UNION ALL
+          SELECT
+            'fct_alert_history',
+            'G2 Alert History',
+            'g2',
+            'incremental',
+            COUNTIF(f._dbt_invocation_id = lr.invocation_id),
+            COUNT(*),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._dbt_loaded_at, NULL)),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._source_updated_at, NULL))
+          FROM `{wh}.fct_alert_history` f
+          CROSS JOIN latest_run lr
+          WHERE f.event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          UNION ALL
+          SELECT
+            'fct_wheel_event',
+            'Wheel Events',
+            'g2_datalake',
+            'incremental',
+            COUNTIF(f._dbt_invocation_id = lr.invocation_id),
+            COUNT(*),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._dbt_loaded_at, NULL)),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._source_updated_at, NULL))
+          FROM `{wh}.fct_wheel_event` f
+          CROSS JOIN latest_run lr
+          WHERE f.event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          UNION ALL
+          SELECT
+            'fct_case',
+            'LPOS Cases',
+            'lpos',
+            'incremental',
+            COUNTIF(f._dbt_invocation_id = lr.invocation_id),
+            COUNT(*),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._dbt_loaded_at, NULL)),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._source_updated_at, NULL))
+          FROM `{wh}.fct_case` f
+          CROSS JOIN latest_run lr
+          WHERE f.case_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          UNION ALL
+          SELECT
+            'fct_work_order',
+            'CRM Work Orders',
+            'crm',
+            'full_rebuild',
+            COUNTIF(f._dbt_invocation_id = lr.invocation_id),
+            COUNT(*),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._dbt_loaded_at, NULL)),
+            MAX(IF(f._dbt_invocation_id = lr.invocation_id, f._source_updated_at, NULL))
+          FROM `{wh}.fct_work_order` f
+          CROSS JOIN latest_run lr
+          WHERE f.opened_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+        )
+        SELECT
+          lr.invocation_id,
+          lr.snapshot_ts,
+          lr.dbt_loaded_at,
+          lr.source_updated_at,
+          feeds.*
+        FROM feeds
+        CROSS JOIN latest_run lr
+        ORDER BY CASE feeds.load_mode WHEN 'incremental' THEN 0 ELSE 1 END, feeds.last_run_rows DESC
+        """,
+        ("date_to",),
+    ),
+    "recent_runs": (
+        """
+        WITH by_inv AS (
+          SELECT
+            _dbt_invocation_id AS invocation_id,
+            'fct_alert' AS tbl,
+            COUNT(*) AS n,
+            MAX(_dbt_loaded_at) AS loaded_at,
+            MAX(_source_updated_at) AS src_at
+          FROM `{wh}.fct_alert`
+          WHERE alert_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          GROUP BY 1
+          UNION ALL
+          SELECT
+            _dbt_invocation_id,
+            'fct_alert_history',
+            COUNT(*),
+            MAX(_dbt_loaded_at),
+            MAX(_source_updated_at)
+          FROM `{wh}.fct_alert_history`
+          WHERE event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          GROUP BY 1
+          UNION ALL
+          SELECT
+            _dbt_invocation_id,
+            'fct_wheel_event',
+            COUNT(*),
+            MAX(_dbt_loaded_at),
+            MAX(_source_updated_at)
+          FROM `{wh}.fct_wheel_event`
+          WHERE event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          GROUP BY 1
+          UNION ALL
+          SELECT
+            _dbt_invocation_id,
+            'fct_case',
+            COUNT(*),
+            MAX(_dbt_loaded_at),
+            MAX(_source_updated_at)
+          FROM `{wh}.fct_case`
+          WHERE case_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+          GROUP BY 1
+        )
+        SELECT
+          invocation_id,
+          MAX(loaded_at) AS dbt_loaded_at,
+          MAX(src_at) AS source_updated_at,
+          SUM(IF(tbl = 'fct_alert', n, 0)) AS alerts_rows,
+          SUM(IF(tbl = 'fct_alert_history', n, 0)) AS history_rows,
+          SUM(IF(tbl = 'fct_wheel_event', n, 0)) AS wheel_rows,
+          SUM(IF(tbl = 'fct_case', n, 0)) AS case_rows,
+          SUM(n) AS total_rows
+        FROM by_inv
+        WHERE invocation_id IS NOT NULL
+        GROUP BY invocation_id
+        ORDER BY dbt_loaded_at DESC
+        LIMIT 8
+        """,
+        ("date_to",),
+    ),
+    "last_run_events": (
+        """
+        WITH latest_run AS (
+          SELECT ANY_VALUE(_dbt_invocation_id) AS invocation_id
+          FROM `{wh}.mv_store_health`
+        ),
+        alerts AS (
+          SELECT
+            'g2' AS source_system,
+            'Alert Incident' AS record_type,
+            a.incident_id AS record_id,
+            a.tenant_id,
+            a.store_id,
+            CONCAT(COALESCE(a.alert_name, a.alert_type_id), ' · ', COALESCE(a.status_name, ''), ' (', COALESCE(a.priority_name, ''), ')') AS detail,
+            a.alert_time AS event_time,
+            a._source_updated_at AS source_updated_at,
+            a._dbt_loaded_at AS dbt_loaded_at
+          FROM `{wh}.fct_alert` a
+          CROSS JOIN latest_run lr
+          WHERE a.alert_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+            AND a._dbt_invocation_id = lr.invocation_id
+          ORDER BY a._source_updated_at DESC
+          LIMIT 15
+        ),
+        history AS (
+          SELECT
+            'g2' AS source_system,
+            'Alert History' AS record_type,
+            h.history_id AS record_id,
+            h.tenant_id,
+            h.store_id,
+            CONCAT(COALESCE(h.incident_id, ''), ' · ', COALESCE(h.change, h.change_type, '')) AS detail,
+            h.event_time AS event_time,
+            h._source_updated_at AS source_updated_at,
+            h._dbt_loaded_at AS dbt_loaded_at
+          FROM `{wh}.fct_alert_history` h
+          CROSS JOIN latest_run lr
+          WHERE h.event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+            AND h._dbt_invocation_id = lr.invocation_id
+          ORDER BY h._source_updated_at DESC
+          LIMIT 15
+        ),
+        wheels AS (
+          SELECT
+            'g2_datalake' AS source_system,
+            'Wheel Event' AS record_type,
+            w.event_id AS record_id,
+            w.tenant_id,
+            w.store_id,
+            CONCAT(COALESCE(w.event_type, ''), ' · ', COALESCE(w.wheel_id, '')) AS detail,
+            w.event_ts AS event_time,
+            w._source_updated_at AS source_updated_at,
+            w._dbt_loaded_at AS dbt_loaded_at
+          FROM `{wh}.fct_wheel_event` w
+          CROSS JOIN latest_run lr
+          WHERE w.event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+            AND w._dbt_invocation_id = lr.invocation_id
+          ORDER BY w._source_updated_at DESC
+          LIMIT 15
+        ),
+        cases AS (
+          SELECT
+            'lpos' AS source_system,
+            'LPOS Case' AS record_type,
+            cs.case_id AS record_id,
+            cs.tenant_id,
+            cs.store_id,
+            CONCAT(COALESCE(cs.case_status, ''), ' · ', COALESCE(cs.last_event_type, ''), ' ($', CAST(ROUND(COALESCE(cs.loss_amount, 0), 2) AS STRING), ')') AS detail,
+            cs.opened_at AS event_time,
+            cs._source_updated_at AS source_updated_at,
+            cs._dbt_loaded_at AS dbt_loaded_at
+          FROM `{wh}.fct_case` cs
+          CROSS JOIN latest_run lr
+          WHERE cs.case_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)
+            AND cs._dbt_invocation_id = lr.invocation_id
+          ORDER BY cs._source_updated_at DESC
+          LIMIT 15
+        )
+        SELECT * FROM alerts
+        UNION ALL SELECT * FROM history
+        UNION ALL SELECT * FROM wheels
+        UNION ALL SELECT * FROM cases
+        ORDER BY source_updated_at DESC
+        """,
+        ("date_to",),
+    ),
 }
 
 
@@ -341,6 +575,48 @@ def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def build_last_run_meta(
+    ingestion_rows: list[dict[str, Any]],
+    published_at: str | None = None,
+    publish_run_id: str | None = None,
+) -> dict[str, Any]:
+    """Summarize last-run timestamps and row counts from last_run_ingestion rows."""
+    first = ingestion_rows[0] if ingestion_rows else {}
+    inc_rows = sum(int(r.get("last_run_rows") or 0) for r in ingestion_rows if r.get("load_mode") == "incremental")
+    tot_rows = sum(int(r.get("last_run_rows") or 0) for r in ingestion_rows)
+    return {
+        "invocation_id": first.get("invocation_id"),
+        "snapshot_ts": first.get("snapshot_ts"),
+        "dbt_loaded_at": first.get("dbt_loaded_at"),
+        "source_updated_at": first.get("source_updated_at"),
+        "published_at": published_at,
+        "publish_run_id": publish_run_id,
+        "incremental_rows": inc_rows,
+        "total_rows_touched": tot_rows,
+    }
+
+
+def _fetch_publish_metadata(
+    cfg: DashboardConfig,
+    credentials: Any,
+    invocation_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Best-effort lookup of publish_log timestamp/run_id for internal wh viewers."""
+    if not invocation_id or cfg.layer != "wh":
+        return None, None
+    sql = (
+        f"SELECT run_id, published_at FROM `{cfg.project}.ops_{cfg.env}.publish_log` "
+        "WHERE invocation_id = @inv ORDER BY published_at DESC LIMIT 1"
+    )
+    try:
+        rows = execute_query(cfg, credentials, sql, [("inv", "STRING", invocation_id)])
+        if rows:
+            return rows[0].get("published_at"), rows[0].get("run_id")
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None
+
+
 def fetch_live_bundle(
     cfg: DashboardConfig,
     days: int = 30,
@@ -361,4 +637,14 @@ def fetch_live_bundle(
     for name in CATALOG:
         sql, params = build_query(cfg, name, date_from=d_from, date_to=d_to)
         bundle[name] = execute_query(cfg, creds, sql, params)
+
+    inv_id = (bundle.get("last_run_ingestion") or [{}])[0].get("invocation_id")
+    pub_at, pub_run = (None, None)
+    if tenant is None:
+        pub_at, pub_run = _fetch_publish_metadata(cfg, creds, inv_id)
+    bundle["last_run_meta"] = build_last_run_meta(
+        bundle.get("last_run_ingestion") or [],
+        published_at=pub_at,
+        publish_run_id=pub_run,
+    )
     return bundle

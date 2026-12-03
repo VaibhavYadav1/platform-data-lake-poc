@@ -39,6 +39,11 @@ def test_all_catalog_queries_target_wh_and_enforce_partition_filters():
             assert "case_date BETWEEN @date_from AND @date_to" in sql
         if name == "alert_trend_weekly":
             assert "week_start BETWEEN @week_from AND @date_to" in sql
+        if name in ("last_run_ingestion", "recent_runs", "last_run_events"):
+            assert "alert_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)" in sql
+            assert "event_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)" in sql
+            assert "case_date >= DATE_SUB(@date_to, INTERVAL 365 DAY)" in sql
+            assert ("date_to", "DATE", d_to) in params
         if name in ("alert_trend_daily", "work_orders", "loss_cases", "incident_causes"):
             assert ("date_from", "DATE", d_from) in params
             assert ("date_to", "DATE", d_to) in params
@@ -79,11 +84,17 @@ def test_demo_bundle_counts_and_tenant_isolation():
     assert full["current_issues"]
     assert full["downtime_intervals"]
     assert len(full["alert_trend_daily"]) == 31
+    assert len(full["last_run_ingestion"]) == 5
+    assert full["last_run_meta"]["dbt_loaded_at"]
+    assert full["last_run_meta"]["incremental_rows"] > 0
+    assert full["recent_runs"]
+    assert full["last_run_events"]
 
     ten_a = dd.generate_demo_bundle(days=30, tenant="A")
     assert len(ten_a["store_health"]) == 16
     assert {r["tenant_id"] for r in ten_a["store_health"]} == {"ACC00001"}
     assert {r["tenant_id"] for r in ten_a["current_issues"]} <= {"ACC00001"}
+    assert {r["tenant_id"] for r in ten_a["last_run_events"]} <= {"ACC00001"}
 
     ten_b = dd.generate_demo_bundle(days=30, tenant="B")
     assert len(ten_b["store_health"]) == 8
@@ -149,9 +160,14 @@ def test_http_handler_endpoints():
     code, body = _invoke_handler("/api/dashboard?days=7&tenant=B")
     dash = json.loads(body.decode("utf-8"))
     assert code == 200 and dash["mode"] == "demo" and len(dash["store_health"]) == 8
+    assert dash["last_run_meta"]["dbt_loaded_at"]
+    assert len(dash["last_run_ingestion"]) == 5
 
     code, body = _invoke_handler("/")
-    assert code == 200 and "Store Health &amp; Fleet Operations" in body.decode("utf-8")
+    html_text = body.decode("utf-8")
+    assert code == 200 and "Store Health &amp; Fleet Operations" in html_text
+    assert "Last Run Data Received by Warehouse" in html_text
+    assert "Warehouse Ingestion (Last Run)" in html_text
 
     code, _ = _invoke_handler("/does-not-exist")
     assert code == 404

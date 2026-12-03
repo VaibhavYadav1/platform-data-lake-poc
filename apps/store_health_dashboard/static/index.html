@@ -185,7 +185,7 @@
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
@@ -295,21 +295,23 @@
           <div class="subtitle">
             <span id="mode-pill" class="pill demo"><span class="dot"></span><span id="mode-label">Loading...</span></span>
             <span id="identity-label" class="pill blue">Identity: --</span>
+            <span id="last-run-pill" class="pill">Last Run: --</span>
             <span id="snapshot-label">Snapshot: --</span>
           </div>
         </div>
       </div>
       <div class="controls-row">
-        <select id="mode-select" title="Data Mode">
+        <select id="mode-select" title="Data Mode" autocomplete="off">
           <option value="auto" selected>Auto (BigQuery)</option>
+          <option value="live">Live BigQuery</option>
           <option value="demo">Simulated Demo</option>
         </select>
-        <select id="tenant-select" title="Tenant View">
+        <select id="tenant-select" title="Tenant View" autocomplete="off">
           <option value="">All Tenants (Internal)</option>
           <option value="A">Tenant A (ACC00001)</option>
           <option value="B">Tenant B (ACC00005)</option>
         </select>
-        <select id="days-select" title="Time Window">
+        <select id="days-select" title="Time Window" autocomplete="off">
           <option value="7">Last 7 days</option>
           <option value="14">Last 14 days</option>
           <option value="30" selected>Last 30 days</option>
@@ -327,22 +329,22 @@
     <div class="filter-bar">
       <div class="filter-group">
         <span class="filter-label">Brand</span>
-        <select id="brand-filter"><option value="">All Brands</option></select>
+        <select id="brand-filter" autocomplete="off"><option value="">All Brands</option></select>
       </div>
       <div class="filter-group">
         <span class="filter-label">Region</span>
-        <select id="region-filter"><option value="">All Regions</option></select>
+        <select id="region-filter" autocomplete="off"><option value="">All Regions</option></select>
       </div>
       <div class="filter-group">
         <span class="filter-label">Status</span>
-        <select id="color-filter">
+        <select id="color-filter" autocomplete="off">
           <option value="">All Statuses</option>
           <option value="RED">RED (Action Required)</option>
           <option value="YELLOW">YELLOW (Degraded / Unclassified)</option>
           <option value="GREEN">GREEN (Healthy / Info)</option>
         </select>
       </div>
-      <input id="search-input" class="search-box" type="search" placeholder="Search store ID, store name, alert, or team..." />
+      <input id="search-input" class="search-box" type="search" autocomplete="off" placeholder="Search store ID, store name, alert, or team..." />
       <button id="clear-filters-btn">Reset</button>
     </div>
 
@@ -351,11 +353,41 @@
       <button class="tab-btn" data-tab="triage">Active Work Queue &amp; Triage</button>
       <button class="tab-btn" data-tab="downtime">Downtime &amp; Root Cause</button>
       <button class="tab-btn" data-tab="trends">Trends, CRM &amp; Loss Prevention</button>
+      <button class="tab-btn" data-tab="ingestion">Warehouse Ingestion (Last Run)</button>
     </nav>
 
     <section id="kpi-strip" class="kpi-grid"></section>
 
     <main id="tab-overview" class="tab-panel">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Last Run Data Received by Warehouse</h2>
+            <div id="overview-run-sub" class="card-sub">Loading last micro-batch run metadata...</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="overview-run-ts-pill" class="pill blue">Last Run: --</span>
+            <button id="open-ingestion-tab-btn" type="button">Inspect Run &amp; Records</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Warehouse Table</th>
+                <th>Feed</th>
+                <th>Source</th>
+                <th>Load Mode</th>
+                <th class="num">Last Run Rows</th>
+                <th class="num">Total Rows</th>
+                <th>WH Loaded At</th>
+                <th>Latest Source Event</th>
+              </tr>
+            </thead>
+            <tbody id="overview-ingestion-tbody"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="grid-2">
         <div class="card">
           <div class="card-header">
@@ -596,6 +628,84 @@
         </div>
       </div>
     </main>
+
+    <main id="tab-ingestion" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Last Micro-Batch Run Metadata</h2>
+              <div class="card-sub">Warehouse freshness &amp; row counts for the active run displayed on the UI</div>
+            </div>
+            <span id="ingestion-total-pill" class="pill blue">0 incremental rows</span>
+          </div>
+          <div id="ingestion-meta-kv" class="kv-grid" style="margin-bottom:14px;"></div>
+          <div id="ingestion-feed-bars"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Recent Micro-Batch Runs</h2>
+              <div class="card-sub">Latest runs grouped by <span class="mono">_dbt_invocation_id</span> across incremental fact tables</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>WH Loaded At</th>
+                  <th>Latest Source</th>
+                  <th class="num">Alerts</th>
+                  <th class="num">History</th>
+                  <th class="num">Wheel</th>
+                  <th class="num">Cases</th>
+                  <th class="num">Total</th>
+                  <th>Invocation</th>
+                </tr>
+              </thead>
+              <tbody id="recent-runs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Incoming Records Received in Last Run</h2>
+            <div id="ingestion-events-sub" class="card-sub">Sample of newest rows ingested into <span class="mono">wh_dev</span> in the latest invocation</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="feed-type-filter" autocomplete="off">
+              <option value="">All Feeds</option>
+              <option value="Alert Incident">Alert Incident</option>
+              <option value="Alert History">Alert History</option>
+              <option value="Wheel Event">Wheel Event</option>
+              <option value="LPOS Case">LPOS Case</option>
+            </select>
+            <span id="ingestion-events-pill" class="pill">0 rows</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Feed Type</th>
+                <th>Source</th>
+                <th>Record ID</th>
+                <th>Store</th>
+                <th>Details</th>
+                <th>Event Time</th>
+                <th>Source Updated At</th>
+                <th>WH Loaded At</th>
+              </tr>
+            </thead>
+            <tbody id="last-run-events-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
   </div>
 
   <div id="store-drawer-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
@@ -636,6 +746,28 @@
     const fmtPct = (v) => v == null ? "--" : `${(Number(v) * 100).toFixed(2)}%`;
     const fmtMoney = (v) => `$${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const fmtDate = (iso) => iso ? iso.replace("T", " ").slice(0, 16) : "--";
+    const fmtDateTimeSec = (iso) => {
+      if (!iso) return "--";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso.replace("T", " ").slice(0, 19);
+      return `${d.toISOString().replace("T", " ").slice(0, 19)} UTC`;
+    };
+    const fmtRelTime = (iso) => {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return "";
+      const mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+      if (mins < 1) return "just now";
+      if (mins < 60) return `${mins}m ago`;
+      const h = Math.floor(mins / 60);
+      if (h < 48) return `${h}h ${mins % 60}m ago`;
+      return `${Math.floor(h / 24)}d ago`;
+    };
+    const getRunTimestamp = (raw) => {
+      const m = raw?.last_run_meta || {};
+      const stores = raw?.store_health || [];
+      return m.published_at || m.dbt_loaded_at || m.snapshot_ts || stores[0]?.snapshot_ts || null;
+    };
 
     const colorPill = (c) => {
       const cls = c === "RED" ? "red" : c === "YELLOW" ? "yellow" : "green";
@@ -678,8 +810,18 @@
         ? `Live BigQuery (${state.raw.dataset})`
         : `Simulated Snapshot (${state.raw.dataset})`;
       document.getElementById("identity-label").textContent = state.raw.identity || "Unknown";
-      const snap = stores[0]?.snapshot_ts ? fmtDate(stores[0].snapshot_ts) : `${state.raw.date_from} -> ${state.raw.date_to}`;
-      document.getElementById("snapshot-label").textContent = `As of ${snap}`;
+
+      const runTs = getRunTimestamp(state.raw);
+      const rel = fmtRelTime(runTs);
+      const runPill = document.getElementById("last-run-pill");
+      runPill.className = `pill ${state.raw.mode === "live" ? "live" : "blue"}`;
+      runPill.textContent = `Last Run: ${fmtDateTimeSec(runTs)}${rel ? ` (${rel})` : ""}`;
+
+      const meta = state.raw.last_run_meta || {};
+      const invShort = meta.invocation_id ? meta.invocation_id.slice(0, 8) : "--";
+      const snap = meta.snapshot_ts || stores[0]?.snapshot_ts;
+      document.getElementById("snapshot-label").textContent =
+        `Snapshot ${fmtDateTimeSec(snap)} · Run ${invShort}`;
 
       const banner = document.getElementById("fallback-banner");
       if (state.raw.fallback_reason) {
@@ -725,7 +867,16 @@
       const downtimes = (state.raw.downtime_intervals || []).filter((d) => visibleIds.has(d.store_id));
       const workOrders = (state.raw.work_orders || []).filter((w) => visibleIds.has(w.store_id));
       const lossCases = (state.raw.loss_cases || []).filter((c) => visibleIds.has(c.store_id));
-      return { stores, issues, downtimes, workOrders, lossCases };
+      const lastRunEvents = (state.raw.last_run_events || []).filter((e) => {
+        if (tenantFilterId && e.tenant_id && e.tenant_id !== tenantFilterId) return false;
+        if (e.store_id && visibleIds.size && (brand || region || color || q) && !visibleIds.has(e.store_id)) return false;
+        if (q) {
+          const hay = `${e.record_id} ${e.store_id || ""} ${e.detail || ""} ${e.record_type || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      return { stores, issues, downtimes, workOrders, lossCases, lastRunEvents };
     }
 
     function renderKPIs(f) {
@@ -740,6 +891,12 @@
       const longestDt = f.stores.reduce((m, s) => Math.max(m, Number(s.longest_downtime_minutes_30d || 0)), 0);
       const openWOs = f.workOrders.filter((w) => w.is_open).length;
       const totalLoss = f.lossCases.reduce((a, c) => a + Number(c.loss_amount || 0), 0);
+
+      const meta = state.raw.last_run_meta || {};
+      const ing = state.raw.last_run_ingestion || [];
+      const byTbl = Object.fromEntries(ing.map((r) => [r.table_name, Number(r.last_run_rows || 0)]));
+      const incRows = Number(meta.incremental_rows ?? ing.filter((r) => r.load_mode === "incremental").reduce((a, r) => a + Number(r.last_run_rows || 0), 0));
+      const runTs = getRunTimestamp(state.raw);
 
       document.getElementById("kpi-strip").innerHTML = `
         <div class="kpi-card">
@@ -771,7 +928,49 @@
           <div class="kpi-value">${openWOs} Open WOs</div>
           <div class="kpi-sub"><span>${f.lossCases.length} LP cases (${fmtMoney(totalLoss)})</span></div>
         </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Last Run Ingested (${esc(state.raw.dataset)})</div>
+          <div class="kpi-value" style="color:var(--cyan);">${incRows.toLocaleString()} rows</div>
+          <div class="kpi-sub">
+            <span>${(byTbl.fct_alert || 0).toLocaleString()} alerts · ${(byTbl.fct_wheel_event || 0).toLocaleString()} wheel · ${(byTbl.fct_case || 0).toLocaleString()} cases</span>
+            <span class="mono">${fmtDateTimeSec(runTs)}</span>
+          </div>
+        </div>
       `;
+    }
+
+    function renderIngestionOverview() {
+      const meta = state.raw.last_run_meta || {};
+      const ing = state.raw.last_run_ingestion || [];
+      const runTs = getRunTimestamp(state.raw);
+      const rel = fmtRelTime(runTs);
+      const invShort = meta.invocation_id ? meta.invocation_id.slice(0, 8) : "--";
+
+      document.getElementById("overview-run-ts-pill").textContent =
+        `Last Run: ${fmtDateTimeSec(runTs)}${rel ? ` (${rel})` : ""}`;
+      document.getElementById("overview-run-sub").innerHTML =
+        `Dataset: <span class="mono">${esc(state.raw.dataset)}</span> · ` +
+        `Loaded: <span class="mono">${fmtDateTimeSec(meta.dbt_loaded_at || runTs)}</span> · ` +
+        `Latest Source Event: <span class="mono">${fmtDateTimeSec(meta.source_updated_at)}</span> · ` +
+        `Invocation: <span class="mono">${esc(invShort)}</span>`;
+
+      document.getElementById("overview-ingestion-tbody").innerHTML = ing.map((r) => {
+        const badgeCls = r.load_mode === "incremental" ? "blue" : "";
+        const nLast = Number(r.last_run_rows || 0);
+        const nTot = Number(r.total_rows || 0);
+        return `
+          <tr>
+            <td class="mono"><strong>${esc(r.table_name)}</strong></td>
+            <td>${esc(r.source_label)}</td>
+            <td class="mono">${esc(r.source_system)}</td>
+            <td><span class="pill ${badgeCls}">${esc(r.load_mode)}</span></td>
+            <td class="num mono"><strong style="color:${nLast > 0 ? "var(--cyan)" : "var(--muted)"};">${nLast.toLocaleString()}</strong></td>
+            <td class="num mono">${nTot.toLocaleString()}</td>
+            <td class="mono">${fmtDateTimeSec(r.last_loaded_at)}</td>
+            <td class="mono">${fmtDateTimeSec(r.latest_source_at)}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="8" style="color:var(--muted);text-align:center;">No last-run ingestion rows found.</td></tr>`;
     }
 
     function renderOverview(f) {
@@ -1144,26 +1343,116 @@
       document.getElementById("store-drawer-backdrop").classList.remove("hidden");
     }
 
+    function renderIngestionTab(f) {
+      const meta = state.raw.last_run_meta || {};
+      const ing = state.raw.last_run_ingestion || [];
+      const incFeeds = ing.filter((r) => r.load_mode === "incremental");
+      const incTotal = Number(meta.incremental_rows ?? incFeeds.reduce((a, r) => a + Number(r.last_run_rows || 0), 0));
+      const runTs = getRunTimestamp(state.raw);
+      const rel = fmtRelTime(runTs);
+
+      document.getElementById("ingestion-total-pill").textContent = `${incTotal.toLocaleString()} incremental rows`;
+      document.getElementById("ingestion-meta-kv").innerHTML = `
+        <div class="kv">
+          <div class="kv-k">Last Run Timestamp (Active UI Data)</div>
+          <div class="kv-v mono">${fmtDateTimeSec(runTs)}${rel ? ` (${esc(rel)})` : ""}</div>
+        </div>
+        <div class="kv">
+          <div class="kv-k">Warehouse Loaded / Snapshot</div>
+          <div class="kv-v mono">${fmtDateTimeSec(meta.dbt_loaded_at || meta.snapshot_ts)}</div>
+        </div>
+        <div class="kv">
+          <div class="kv-k">Latest Source Event Ingested</div>
+          <div class="kv-v mono">${fmtDateTimeSec(meta.source_updated_at)}</div>
+        </div>
+        <div class="kv">
+          <div class="kv-k">dbt Invocation / Publish Run</div>
+          <div class="kv-v mono">${esc(meta.invocation_id || "--")}${meta.publish_run_id ? ` · ${esc(meta.publish_run_id)}` : ""}</div>
+        </div>
+      `;
+
+      const maxFeed = Math.max(1, ...ing.map((r) => Number(r.last_run_rows || 0)));
+      document.getElementById("ingestion-feed-bars").innerHTML = ing.map((r) => {
+        const n = Number(r.last_run_rows || 0);
+        const tot = Number(r.total_rows || 0);
+        const col = r.load_mode === "incremental" ? "var(--cyan)" : "var(--purple)";
+        return `
+          <div class="bar-row">
+            <div class="bar-head">
+              <span><strong>${esc(r.source_label)}</strong> <span class="mono" style="color:var(--muted);">(${esc(r.table_name)} · ${esc(r.load_mode)})</span></span>
+              <span class="mono">${n.toLocaleString()} last run / ${tot.toLocaleString()} total</span>
+            </div>
+            <div class="bar-track"><div class="bar-seg" style="width:${(n / maxFeed) * 100}%;background:${col};"></div></div>
+          </div>
+        `;
+      }).join("") || `<div class="card-sub">No ingestion metrics available.</div>`;
+
+      const runs = state.raw.recent_runs || [];
+      document.getElementById("recent-runs-tbody").innerHTML = runs.map((r, idx) => {
+        const isCurrent = meta.invocation_id && r.invocation_id === meta.invocation_id;
+        return `
+          <tr>
+            <td class="mono">${fmtDateTimeSec(r.dbt_loaded_at)}${isCurrent || idx === 0 ? ` <span class="pill live">Active</span>` : ""}</td>
+            <td class="mono">${fmtDateTimeSec(r.source_updated_at)}</td>
+            <td class="num mono">${Number(r.alerts_rows || 0).toLocaleString()}</td>
+            <td class="num mono">${Number(r.history_rows || 0).toLocaleString()}</td>
+            <td class="num mono">${Number(r.wheel_rows || 0).toLocaleString()}</td>
+            <td class="num mono">${Number(r.case_rows || 0).toLocaleString()}</td>
+            <td class="num mono"><strong>${Number(r.total_rows || 0).toLocaleString()}</strong></td>
+            <td class="mono">${esc((r.invocation_id || "").slice(0, 8))}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="8" style="color:var(--muted);text-align:center;">No recent micro-batch runs recorded.</td></tr>`;
+
+      const feedPick = document.getElementById("feed-type-filter").value;
+      const events = (f.lastRunEvents || []).filter((e) => !feedPick || e.record_type === feedPick);
+      document.getElementById("ingestion-events-pill").textContent = `${events.length} rows`;
+      document.getElementById("last-run-events-tbody").innerHTML = events.map((e) => `
+        <tr class="${e.store_id ? "clickable" : ""}" data-store="${esc(e.store_id || "")}">
+          <td><span class="pill blue">${esc(e.record_type)}</span></td>
+          <td class="mono">${esc(e.source_system)}</td>
+          <td class="mono"><strong>${esc(e.record_id)}</strong></td>
+          <td class="mono">${esc(e.store_id || "--")}</td>
+          <td class="wrap">${esc(e.detail)}</td>
+          <td class="mono">${fmtDateTimeSec(e.event_time)}</td>
+          <td class="mono">${fmtDateTimeSec(e.source_updated_at)}</td>
+          <td class="mono">${fmtDateTimeSec(e.dbt_loaded_at)}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="8" style="color:var(--muted);text-align:center;">No records matched for the last run.</td></tr>`;
+
+      document.querySelectorAll("#last-run-events-tbody tr.clickable").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          if (tr.dataset.store) openStoreDrawer(tr.dataset.store);
+        });
+      });
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tab === tabName);
+      });
+      state.activeTab = tabName;
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+      document.getElementById(`tab-${tabName}`).classList.remove("hidden");
+    }
+
     function renderAll() {
       if (!state.raw) return;
       const f = getFiltered();
       renderKPIs(f);
+      renderIngestionOverview();
       renderOverview(f);
       renderTriage(f);
       renderDowntime(f);
       renderTrends(f);
+      renderIngestionTab(f);
     }
 
     // Event wiring
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.activeTab = btn.dataset.tab;
-        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-        document.getElementById(`tab-${state.activeTab}`).classList.remove("hidden");
-      });
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
+    document.getElementById("open-ingestion-tab-btn").addEventListener("click", () => switchTab("ingestion"));
 
     document.querySelectorAll("#stores-table th[data-sort]").forEach((th) => {
       th.addEventListener("click", () => {
@@ -1174,12 +1463,12 @@
       });
     });
 
-    ["brand-filter", "region-filter", "color-filter", "team-filter", "main-door-only"].forEach((id) => {
+    ["brand-filter", "region-filter", "color-filter", "team-filter", "main-door-only", "feed-type-filter"].forEach((id) => {
       document.getElementById(id).addEventListener("change", renderAll);
     });
     document.getElementById("search-input").addEventListener("input", renderAll);
     document.getElementById("clear-filters-btn").addEventListener("click", () => {
-      ["brand-filter", "region-filter", "color-filter", "team-filter", "search-input"].forEach((id) => {
+      ["brand-filter", "region-filter", "color-filter", "team-filter", "feed-type-filter", "search-input"].forEach((id) => {
         document.getElementById(id).value = "";
       });
       document.getElementById("main-door-only").checked = false;
@@ -1200,7 +1489,31 @@
       if (e.target.id === "store-drawer-backdrop") e.currentTarget.classList.add("hidden");
     });
 
-    loadData().catch((err) => {
+    async function initDashboard() {
+      try {
+        const healthRes = await fetch("/api/health");
+        if (healthRes.ok) {
+          const health = await healthRes.json();
+          const modeSel = document.getElementById("mode-select");
+          if (health.mode && [...modeSel.options].some((o) => o.value === health.mode)) {
+            modeSel.value = health.mode;
+          }
+          if (health.mode === "demo") {
+            [...modeSel.options].forEach((o) => { o.disabled = o.value !== "demo"; });
+          }
+          if (health.locked_tenant) {
+            const tenantSel = document.getElementById("tenant-select");
+            tenantSel.value = health.locked_tenant;
+            tenantSel.disabled = true;
+          }
+        }
+      } catch (_err) {
+        // Proceed with default select values
+      }
+      await loadData();
+    }
+
+    initDashboard().catch((err) => {
       document.getElementById("fallback-banner").classList.remove("hidden");
       document.getElementById("fallback-text").textContent = `Error loading dashboard: ${err.message}`;
     });
