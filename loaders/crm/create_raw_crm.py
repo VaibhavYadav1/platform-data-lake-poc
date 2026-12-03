@@ -132,6 +132,21 @@ TABLES: dict[str, Table] = {
             Col("logged_at", "TIMESTAMP", "REQUIRED", "When the row was written."),
         ),
     ),
+    "load_lock": Table(
+        description=(
+            "The loader's lock (H-b): one row, lock_name crm_loader. A loader takes it with one atomic MERGE and only when "
+            "holder is NULL or expires_at has passed, so two loaders never process exports at once. expires_at is what "
+            "frees the lock after a crash. The loader creates this table itself on its first run if it is missing."
+        ),
+        columns=(
+            Col("lock_name", "STRING", "REQUIRED", "Always crm_loader. The table holds this one row."),
+            Col("holder", "STRING", description="Who holds the lock: <Cloud Run execution>:<random>. NULL when it is free."),
+            Col("acquired_at", "TIMESTAMP", description="When the holder took the lock."),
+            Col("expires_at", "TIMESTAMP",
+                description="The lock is free after this time whatever the holder says, so a loader that died cannot block "
+                            "the next one for ever. A running loader pushes it forward before each export."),
+        ),
+    ),
 }
 
 # BigQuery reports the legacy names; map both spellings to one for comparing an existing table with the definition.

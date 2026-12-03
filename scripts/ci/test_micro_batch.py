@@ -110,32 +110,69 @@ def named(steps, name):
     return next(s[name] for s in steps if name in s)
 
 
+def load_crm_cases(doc):
+    return main_step(doc, "load_crm")["switch"]
+
+
 def crm_steps(doc):
-    return main_step(doc, "load_crm")["switch"][0]["steps"]
+    """The steps that run when the loader is switched on and has a bucket."""
+    return next(c for c in load_crm_cases(doc) if c["condition"] == "${run_crm_loader}")["steps"]
 
 
 def test_crm_loader_is_gated_by_run_crm_loader(doc):
-    cases = main_step(doc, "load_crm")["switch"]
-    assert cases[0]["condition"] == "${run_crm_loader}"
-    assert named(crm_steps(doc), "run_crm_loader_job")["args"]["warn_only"] is False
-    # when it is off the skip is still logged
-    assert cases[1]["steps"][0]["log_load_crm_skipped"]["call"] == "log_step"
+    cases = load_crm_cases(doc)
+    # a missing bucket is checked first, then the loader runs, otherwise the skip is logged
+    assert [c["condition"] for c in cases] == ['${run_crm_loader and crm_bucket == ""}', "${run_crm_loader}", True]
+    assert named(crm_steps(doc), "run_crm_loader_job")["try"]["args"]["warn_only"] is False   # run_job logs FAILED and raises
+    assert cases[2]["steps"][0]["log_load_crm_skipped"]["call"] == "log_step"
 
 
-def test_a_missing_crm_bucket_fails_loudly_before_the_loader_runs(doc):
-    steps = crm_steps(doc)
-    names = [next(iter(s)) for s in steps]
-    assert names.index("check_crm_bucket") < names.index("run_crm_loader_job")
-    guard = named(steps, "check_crm_bucket")["switch"][0]
-    assert guard["condition"] == '${crm_bucket == ""}'
-    assert [next(iter(s)) for s in guard["steps"]] == ["log_no_crm_bucket", "raise_no_crm_bucket"]
+def test_a_missing_crm_bucket_is_logged_as_a_failure_and_the_loader_is_not_started(doc):
+    guard = load_crm_cases(doc)[0]
+    assert [next(iter(s)) for s in guard["steps"]] == ["log_no_crm_bucket", "remember_no_crm_bucket"]
     assert named(guard["steps"], "log_no_crm_bucket")["args"]["status"] == "FAILED"
+    assert "run_crm_loader_job" not in [next(iter(s)) for s in guard["steps"]]
+    assert not any("raise" in s[next(iter(s))] for s in guard["steps"])          # kept, raised at the end (H-e)
 
 
 def test_the_loader_gets_bucket_prefix_and_project_as_arguments(doc):
-    job_args = named(crm_steps(doc), "run_crm_loader_job")["args"]["job_args"]
+    job_args = named(crm_steps(doc), "run_crm_loader_job")["try"]["args"]["job_args"]
     for flag in ('"--bucket", crm_bucket', '"--prefix", crm_prefix', '"--project", project_id'):
         assert flag in job_args
+
+
+def test_a_loader_failure_is_kept_and_not_raised_where_it_happens(doc):
+    """H-e: the failure is remembered, the cycle goes on, and fail_if_loader_failed raises it afterwards."""
+    handler = named(crm_steps(doc), "run_crm_loader_job")["except"]
+    assert handler["as"] == "loader_err"
+    assert not any("raise" in s[next(iter(s))] for s in handler["steps"])
+    assert named(handler["steps"], "remember_loader_failure")["assign"][0] == {"loader_error": "${loader_err}"}
+
+
+def test_the_loader_failure_is_raised_after_the_cycle_has_run(doc):
+    names = [name_of(s) for s in steps_of(doc["main"])]
+    order = ["init_loader_status", "load_crm", "build_publish", "freshness", "fail_if_loader_failed", "log_run_total"]
+    positions = [names.index(n) for n in order]
+    assert positions == sorted(positions), names
+    gate = main_step(doc, "fail_if_loader_failed")["switch"][0]
+    assert gate["condition"] == "${loader_error != null}"
+    assert named(gate["steps"], "raise_loader_failure")["raise"] == "${loader_error}"       # the loader's own error
+    assert named(gate["steps"], "log_run_failed_by_loader")["args"]["status"] == "FAILED"
+
+
+def test_a_held_export_is_recorded_as_a_warning_and_never_raised(doc):
+    held = named(crm_steps(doc), "check_crm_held")["switch"][0]
+    assert held["condition"] == "${loader_error == null}"                                    # only after a loader that worked
+    report = named(held["steps"], "report_held_exports")["switch"][0]["steps"][0]["log_crm_held"]["args"]
+    assert report["step"] == "load_crm_held" and report["status"] == "WARNING"
+    lookup = named(held["steps"], "query_held_exports")
+    assert "except" in lookup and named(lookup["except"]["steps"], "log_held_query_failure")["args"]["severity"] == "WARNING"
+    assert not any("raise" in s[next(iter(s))] for s in lookup["except"]["steps"])           # a failed lookup blocks nothing
+
+
+def test_the_dataset_of_load_log_is_a_setting_with_the_loaders_default(doc):
+    init = named(steps_of(doc["main"]), "init")["assign"]
+    assert next(i["crm_dataset"] for i in init if "crm_dataset" in i) == '${default(map.get(cfg, "crm_dataset"), "raw_crm")}'
 
 
 def test_every_job_step_is_logged_by_run_job(doc):
