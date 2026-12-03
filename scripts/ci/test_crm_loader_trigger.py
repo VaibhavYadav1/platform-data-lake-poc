@@ -142,7 +142,8 @@ def test_the_workflow_calls_the_loader_job_with_bucket_prefix_and_project():
     assert 'sys.get_env("POC_CRM_BUCKET", "")' in defaults["crm_bucket"]
     assert defaults["project_id"] == '${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}'
     steps = next(s["load_crm"] for s in yaml.safe_load(read(WORKFLOW))["main"]["steps"] if "load_crm" in s)
-    call = next(i["run_crm_loader_job"] for i in steps["switch"][0]["steps"] if "run_crm_loader_job" in i)
+    case = next(c for c in steps["switch"] if c["condition"] == "${run_crm_loader}")
+    call = next(i["run_crm_loader_job"] for i in case["steps"] if "run_crm_loader_job" in i)["try"]   # H-e: under try/except
     assert call["call"] == "run_job" and call["args"]["job"] == "${crm_job}"
     assert call["args"]["job_args"] == '${["--bucket", crm_bucket, "--prefix", crm_prefix, "--project", project_id]}'
     assert call["args"]["warn_only"] is False
