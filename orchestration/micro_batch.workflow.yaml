@@ -13,7 +13,8 @@
 #     HOLDS an export (change-size guard, DQ42): later exports wait behind the held one, the workflow goes on, and dbt
 #     builds from what was loaded last. It exits 1 when an export FAILED: the workflow stops here and dbt does not run.
 #   - build_publish: runs dbt source freshness (warn-only inside entrypoint.sh), dbt build, publish.py, and
-#     (when freshness gate is open) freshness_check. Any non-zero exit fails the workflow after logging.
+#     (when freshness gate is open) freshness_check. Any non-zero exit fails the workflow after logging. The freshness
+#     check also runs when dbt build or publish failed (entrypoint.sh, G-a); the job then exits with the build's code.
 #
 # single_run: if an older execution of this workflow is still ACTIVE, this one logs SKIPPED and
 # returns. The oldest active execution always runs, so two overlapping runs never both skip.
