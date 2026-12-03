@@ -236,10 +236,7 @@ resource "google_bigquery_data_transfer_config" "derived_alert" {
   service_account_name   = google_service_account.simulator.email
 
   params = {
-    query                           = file("${path.module}/../../sql/sim_g2_datalake/derived_alert.sql")
-    destination_table_name_template = "derived_alert"
-    write_disposition               = "WRITE_APPEND"
-    partitioning_field              = ""
+    query = file("${path.module}/../../sql/sim_g2_datalake/derived_alert.sql")
   }
 
   depends_on = [
