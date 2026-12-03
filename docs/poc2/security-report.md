@@ -7,9 +7,9 @@ POC D evidence: tenant isolation (AT-24), access removal (AT-25), read-only acce
 no personal data in the warehouse (AT-28). Design: `poc-d-security-design.md`. Identities and grants:
 `access-matrix.md`. Personal data: `pii-inventory.md`.
 
-**Status (2 Dec 2026):** tenant isolation, read-only access and personal data (masking in `raw_*`, DQ41 in the
-warehouse) are proven on live `dev` data, including Looker Studio on `wh_dev`. Access removal and case 7 still have to run; section 7 lists what each
-one waits for.
+**Status (3 Dec 2026):** every POC D check passes on live `dev` data: tenant isolation (including Looker Studio on
+`wh_dev`), access removal, read-only access, publish consistency and personal data (masking in `raw_*`, DQ41 in the
+warehouse). Only the `int` checks remain (section 7).
 
 | Step | Tool | State |
 |---|---|---|
@@ -17,8 +17,8 @@ one waits for.
 | D2 identities, IAM, audit sink | `terraform/shared/security.tf`, `terraform/env/security.tf` | Applied, including the three D5/D9 grants (PR #15, 2 Dec) |
 | D3 test grants and mapping | `g2.store_access` → `sec_dev.map_tenant_access` | Live since 1 Dec 2026 (PR #13) |
 | D4 policies | `orchestration/publish/policies/` (applied by `publish.py`) | Live on every tenant-scoped `wh_dev` table |
-| D5 suite | `scripts/security/test_access.py` | Run 2 Dec: cases 1-6 all pass (cases 4 and 5 after PR #15 and D9); case 7 not run |
-| D6 access removal | `scripts/security/access_removal.py` | Not run (section 3) |
+| D5 suite | `scripts/security/test_access.py` | Cases 1-6 pass (2 Dec, re-run after PR #22); case 7 passes (3 Dec, during a publish) |
+| D6 access removal | `scripts/security/access_removal.py` (statements run in Cloud SQL Studio) | Done 3 Dec: 0 rows 8 min after revoke, back 8 min after grant |
 | D7 test app | `apps/tenant_reader` | Run 2 Dec: all checks pass |
 | D8 evidence | `scripts/security/evidence.sql` | Run 2 Dec: every refusal linked |
 | D9 tags | `terraform/modules/policy_tags`, `scripts/security/tag_raw_columns.py` | Done 2 Dec: 5 columns tagged `pii_direct`, masking checked |
@@ -106,22 +106,23 @@ on Viewer's credentials.
 
 ## 3. Access removal (AT-25, D6)
 
-Not run yet. It needs the micro-batch running (the schedulers are paused) and a G2 connection for
-`simulator revoke` / `grant`, or the same two statements in Cloud SQL Studio.
+Run on 3 Dec 2026: the two statements of `simulator revoke` / `grant` in Cloud SQL Studio, each followed by one
+`poc-micro-batch-dev` run started by hand (the schedulers are paused). Counts are read as `sa-app-tenant-a`.
+**Pass:** access gone 8 min 21 s after the revoke, back 7 min 44 s after the grant (limit 20 min).
 
 Fixed before the run: the script revoked `sa-tenant-a-user → ACC00001` by default, but that identity also holds
 `ACC00002`, a child of `ACC00001`, so it would keep every tenant A row and the test would fail. The default is now
 `sa-app-tenant-a`, whose only grant is `ACC00001` (baseline: 17 `fct_alert` rows, 16 stores).
 
-| Step | Time | Tenant A rows (`sa-app-tenant-a`, `fct_alert`) |
-|---|---|---|
-| before revoke | 2 Dec 2026 06:43 UTC | 17 |
-| revoke | | |
-| rows reach 0 | | |
-| grant | | |
-| rows back | | |
+| Step | Time (3 Dec 2026, UTC) | Tenant A (`sa-app-tenant-a`): `fct_alert` rows / stores | Mapping rows |
+|---|---|---|---|
+| before revoke | 04:25 | 877 / 16 | 6 |
+| revoke (`DELETE` in G2; CDC `DELETE` in `raw_g2` within 1 min) | 04:30:00 | | |
+| micro-batch `98973bd2`, mapping published | 04:38:21 | **0 / 0** | 5 |
+| grant (`INSERT` in G2) | 04:42:36 | | |
+| micro-batch `31379fb8`, mapping published | 04:50:20 | **877 / 16** | 6 |
 
-Pass: 0 rows within 20 minutes; rows back after `grant`.
+Dashboard isolation re-checked after the grant: 21/21.
 
 ## 4. Read-only access (AT-27, D5 cases 2–4, D8)
 
@@ -144,6 +145,10 @@ became tenant-scoped (15 tables with both policies): 25 passed, case 7 skipped, 
 `sa-pii-probe` can read `raw_crm`. That grant is deliberate (PR #15, `crm_landing_dataset`, for case 5), so case 3
 now skips `raw_crm` for the probe only; case 5 still proves the probe sees only SHA-256 values. Case 3 re-run:
 5 of 5 identities pass.
+
+Case 7 on 3 Dec 2026 (run `20261203T041156_166d3f`), during micro-batch `fbec16e0` (04:11-04:21 UTC): 125 samples
+of tenant A's `fct_alert` and `dim_store` counts over 15 minutes, only ever `(876, 16)` before the publish and
+`(877, 16)` after it, never a mix. Pass.
 
 Not yet passing (setup, not isolation):
 
@@ -177,7 +182,9 @@ table it creates). Re-run it whenever Datastream or the loader recreates a table
 
 | # | Item | Needs | Unblocks |
 |---|---|---|---|
-| 4 | Merge the `tag_raw_columns.py` raw_crm change and the case 3 fix (branch `feat/poc-d-d9-d10-results`) | a merge | re-runs tag `raw_crm` too; suite passes as is |
-| 5 | D6 access removal | micro-batch running; revoke/grant in G2 | AT-25 |
-| 6 | Remove the Looker accounts (config, both tfvars, `g2.store_access`) and un-share the report; screenshots done 2 Dec | a merge, Cloud SQL | clean-up |
-| 7 | Case 7 during a publish | a micro-batch run | AT-27 |
+| 6 | Looker accounts: kept for demos; optionally replace the two emails with one Google Group | a group address, a merge | onboarding without code changes |
+| 8 | `int` checks (AT-29, AT-31, AT-35); add `int` to `writer_envs` before tagging there | `int` environment (POC E) | sign-off in `int` |
+
+Done since the first draft: item 4 (PR #22), item 5 (D6, 3 Dec, section 3), item 7 (case 7, 3 Dec, section 4).
+Case events now use real G2 stores (PR #25), so new `fct_case` / `dim_offender` rows get a tenant (7 of 7 new
+cases on 3 Dec); the 183 older cases reference stores that don't exist and stay hidden from tenants.
