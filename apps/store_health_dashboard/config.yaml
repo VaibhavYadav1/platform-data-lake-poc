@@ -1,0 +1,9 @@
+# Store Health Dashboard settings
+# Runs against wh_<env> as the caller's ADC (internal analyst) or an impersonated tenant SA (--tenant A|B).
+project: gks-datalake-poc2-dev
+environment: dev
+maximum_bytes_billed: 1000000000   # 1 GB per query cap
+default_days: 30
+tenants:
+  A: sa-app-tenant-a@gks-datalake-poc2-dev.iam.gserviceaccount.com   # ACC00001
+  B: sa-app-tenant-b@gks-datalake-poc2-dev.iam.gserviceaccount.com   # ACC00005

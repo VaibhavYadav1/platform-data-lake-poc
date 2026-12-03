@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Store Health &amp; Fleet Operations</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-elevated: #111827;
+      --card: #151f32;
+      --card-hover: #1b273e;
+      --border: #26334d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --primary: #3b82f6;
+      --primary-soft: rgba(59, 130, 246, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
+      --yellow: #f59e0b;
+      --yellow-soft: rgba(245, 158, 11, 0.16);
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.15);
+      --purple: #8b5cf6;
+      --cyan: #06b6d4;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-elevated: #ffffff;
+      --card: #ffffff;
+      --card-hover: #f8fafc;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #475569;
+      --dim: #64748b;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.1);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.1);
+      --yellow: #d97706;
+      --yellow-soft: rgba(217, 119, 6, 0.12);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.1);
+      --purple: #7c3aed;
+      --cyan: #0891b2;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-size: 14px;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .app-shell {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px 20px 48px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo-badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--primary), var(--cyan));
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+    h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 2px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+    }
+    .pill.live { border-color: rgba(16,185,129,0.4); background: var(--green-soft); color: var(--green); }
+    .pill.demo { border-color: rgba(245,158,11,0.4); background: var(--yellow-soft); color: var(--yellow); }
+    .pill.red { border-color: rgba(239,68,68,0.4); background: var(--red-soft); color: var(--red); }
+    .pill.yellow { border-color: rgba(245,158,11,0.4); background: var(--yellow-soft); color: var(--yellow); }
+    .pill.green { border-color: rgba(16,185,129,0.4); background: var(--green-soft); color: var(--green); }
+    .pill.blue { border-color: rgba(59,130,246,0.4); background: var(--primary-soft); color: var(--primary); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    select, input[type="search"], button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    select:focus, input[type="search"]:focus { border-color: var(--primary); }
+    button { cursor: pointer; font-weight: 600; transition: background 0.15s, border-color 0.15s; }
+    button:hover { background: var(--card-hover); border-color: var(--primary); }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.primary:hover { opacity: 0.92; }
+
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin: 14px 0;
+      padding: 10px 14px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .filter-group { display: flex; align-items: center; gap: 6px; }
+    .filter-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .search-box { flex: 1 1 220px; min-width: 180px; }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      white-space: nowrap;
+      padding: 9px 15px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--card); }
+    .tab-btn.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-value { font-size: 26px; font-weight: 800; margin: 4px 0 2px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 1024px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      min-width: 0;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .card-title { margin: 0; font-size: 15px; font-weight: 700; }
+    .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      user-select: none;
+    }
+    th:hover { color: var(--text); }
+    tbody tr { transition: background 0.12s; }
+    tbody tr.clickable { cursor: pointer; }
+    tbody tr:hover { background: var(--card-hover); }
+    td.wrap { white-space: normal; min-width: 180px; max-width: 300px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .bar-row { margin-bottom: 10px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; gap: 8px; }
+    .bar-track { height: 9px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; display: flex; }
+    .bar-seg { height: 100%; transition: width 0.25s ease; }
+
+    .banner {
+      padding: 9px 14px;
+      border-radius: 10px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      background: var(--yellow-soft);
+      color: var(--text);
+    }
+    .hidden { display: none !important; }
+
+    /* Drawer */
+    .drawer-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.65); z-index: 40;
+      display: flex; justify-content: flex-end;
+    }
+    .drawer {
+      width: min(560px, 100vw);
+      height: 100%;
+      background: var(--bg-elevated);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      padding: 20px;
+      overflow-y: auto;
+    }
+    .drawer-section {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+    .kv { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
+    .kv-k { font-size: 12px; color: var(--muted); }
+    .kv-v { font-size: 13px; font-weight: 700; margin-top: 2px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-title">
+        <div class="logo-badge">SH</div>
+        <div>
+          <h1>Store Health &amp; Fleet Operations</h1>
+          <div class="subtitle">
+            <span id="mode-pill" class="pill demo"><span class="dot"></span><span id="mode-label">Loading...</span></span>
+            <span id="identity-label" class="pill blue">Identity: --</span>
+            <span id="snapshot-label">Snapshot: --</span>
+          </div>
+        </div>
+      </div>
+      <div class="controls-row">
+        <select id="mode-select" title="Data Mode">
+          <option value="auto" selected>Auto (BigQuery)</option>
+          <option value="demo">Simulated Demo</option>
+        </select>
+        <select id="tenant-select" title="Tenant View">
+          <option value="">All Tenants (Internal)</option>
+          <option value="A">Tenant A (ACC00001)</option>
+          <option value="B">Tenant B (ACC00005)</option>
+        </select>
+        <select id="days-select" title="Time Window">
+          <option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="60">Last 60 days</option>
+        </select>
+        <button id="refresh-btn" class="primary">Refresh</button>
+        <button id="theme-btn" title="Toggle Dark/Light Theme">Theme</button>
+      </div>
+    </header>
+
+    <div id="fallback-banner" class="banner hidden">
+      <span id="fallback-text"></span>
+    </div>
+
+    <div class="filter-bar">
+      <div class="filter-group">
+        <span class="filter-label">Brand</span>
+        <select id="brand-filter"><option value="">All Brands</option></select>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">Region</span>
+        <select id="region-filter"><option value="">All Regions</option></select>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">Status</span>
+        <select id="color-filter">
+          <option value="">All Statuses</option>
+          <option value="RED">RED (Action Required)</option>
+          <option value="YELLOW">YELLOW (Degraded / Unclassified)</option>
+          <option value="GREEN">GREEN (Healthy / Info)</option>
+        </select>
+      </div>
+      <input id="search-input" class="search-box" type="search" placeholder="Search store ID, store name, alert, or team..." />
+      <button id="clear-filters-btn">Reset</button>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="overview">Fleet &amp; Store Health</button>
+      <button class="tab-btn" data-tab="triage">Active Work Queue &amp; Triage</button>
+      <button class="tab-btn" data-tab="downtime">Downtime &amp; Root Cause</button>
+      <button class="tab-btn" data-tab="trends">Trends, CRM &amp; Loss Prevention</button>
+    </nav>
+
+    <section id="kpi-strip" class="kpi-grid"></section>
+
+    <main id="tab-overview" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Fleet Health Status &amp; Reason Mix</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.mv_store_health</span></div>
+            </div>
+          </div>
+          <div id="status-donut-box" style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Health by Brand &amp; Region</h2>
+              <div class="card-sub">Store count by status colour &amp; average 30d uptime</div>
+            </div>
+          </div>
+          <div id="brand-region-bars"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Store Health Watchlist</h2>
+            <div class="card-sub">Click any store row to open its full operational drill-down</div>
+          </div>
+          <span id="store-table-count" class="pill">0 stores</span>
+        </div>
+        <div class="table-wrap">
+          <table id="stores-table">
+            <thead>
+              <tr>
+                <th data-sort="status_color">Status</th>
+                <th data-sort="store_id">Store</th>
+                <th data-sort="brand">Brand / Region</th>
+                <th data-sort="uptime_pct_30d" class="num">30d Uptime</th>
+                <th data-sort="total_downtime_minutes_30d" class="num">30d Downtime</th>
+                <th data-sort="status_duration_minutes" class="num">In Status</th>
+                <th data-sort="total_alert_count" class="num">Open Alerts</th>
+                <th data-sort="driving_alert_name">Driving Alert &amp; Door</th>
+                <th data-sort="owner_team">Owner Team</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <main id="tab-triage" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Open Issues by Owner Team</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.mv_current_issues</span> (door-level queue)</div>
+            </div>
+          </div>
+          <div id="team-workload-bars"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Triage Priorities &amp; Door Exposure</h2>
+              <div class="card-sub">Main exit protection vs secondary doors &amp; unclassified alerts</div>
+            </div>
+          </div>
+          <div id="door-exposure-box"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Active Door Work Queue</h2>
+            <div class="card-sub">Sorted by severity, main-door impact, and oldest open incident</div>
+          </div>
+          <div class="controls-row">
+            <select id="team-filter"><option value="">All Teams</option></select>
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;">
+              <input type="checkbox" id="main-door-only" /> Main Door Only
+            </label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Color</th>
+                <th>Store</th>
+                <th>Door / System</th>
+                <th>Primary Alert</th>
+                <th class="num">Alerts</th>
+                <th class="num">Age</th>
+                <th>Owner Team</th>
+                <th>Recommended Next Step</th>
+              </tr>
+            </thead>
+            <tbody id="triage-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <main id="tab-downtime" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Incidents &amp; Duration by Root Cause</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.mv_incident_health</span></div>
+            </div>
+          </div>
+          <div id="cause-breakdown-bars"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Bottom 10 Stores by 30d Uptime</h2>
+              <div class="card-sub">Includes ongoing RED outages and historical merged intervals</div>
+            </div>
+          </div>
+          <div id="worst-uptime-bars"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Merged RED Downtime Intervals</h2>
+            <div class="card-sub">Source: <span class="mono">wh_dev.mv_downtime_interval</span> (gaps &amp; islands)</div>
+          </div>
+          <span id="downtime-count-pill" class="pill">0 intervals</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>State</th>
+                <th>Store</th>
+                <th>Brand / Region</th>
+                <th>Start</th>
+                <th>End</th>
+                <th class="num">Duration</th>
+                <th class="num">Merged Incidents</th>
+                <th>Cause Types</th>
+              </tr>
+            </thead>
+            <tbody id="downtime-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <main id="tab-trends" class="tab-panel hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Daily Alert Volume &amp; Open Backlog</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.fct_alert</span> (partition-filtered)</div>
+            </div>
+          </div>
+          <div id="daily-trend-chart"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Weekly Alert Movers (WoW)</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.mv_alert_trend_weekly</span></div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Alert Type</th>
+                  <th class="num">Latest Week</th>
+                  <th class="num">Prior Week</th>
+                  <th class="num">WoW Delta</th>
+                </tr>
+              </thead>
+              <tbody id="weekly-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">CRM Field Work Orders</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.fct_work_order</span></div>
+            </div>
+            <span id="wo-summary-pill" class="pill">0 open</span>
+          </div>
+          <div id="wo-bars" style="margin-bottom:12px;"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Work Order</th>
+                  <th>Store</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th class="num">Age (hrs)</th>
+                </tr>
+              </thead>
+              <tbody id="wo-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Loss Prevention Cases (LPOS)</h2>
+              <div class="card-sub">Source: <span class="mono">wh_dev.fct_case</span></div>
+            </div>
+            <span id="lp-summary-pill" class="pill">\$0 loss</span>
+          </div>
+          <div id="lp-bars" style="margin-bottom:12px;"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Case ID</th>
+                  <th>Store</th>
+                  <th>Status</th>
+                  <th class="num">Items</th>
+                  <th class="num">Loss Amount</th>
+                </tr>
+              </thead>
+              <tbody id="lp-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="store-drawer-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div>
+          <div id="drawer-status-pill" class="pill">--</div>
+          <h2 id="drawer-title" style="margin:6px 0 2px;font-size:18px;">Store Details</h2>
+          <div id="drawer-subtitle" class="card-sub">--</div>
+        </div>
+        <button id="drawer-close-btn">Close</button>
+      </div>
+      <div id="drawer-body"></div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      raw: null,
+      activeTab: "overview",
+      sortKey: "status_color",
+      sortDir: 1,
+    };
+
+    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (m) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[m]));
+
+    const fmtDuration = (mins) => {
+      if (mins == null || isNaN(mins)) return "--";
+      const m = Math.max(0, Math.round(mins));
+      if (m < 60) return `${m}m`;
+      const h = Math.floor(m / 60);
+      if (h < 48) return `${h}h ${m % 60}m`;
+      return `${(m / 1440).toFixed(1)}d`;
+    };
+
+    const fmtPct = (v) => v == null ? "--" : `${(Number(v) * 100).toFixed(2)}%`;
+    const fmtMoney = (v) => `$${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const fmtDate = (iso) => iso ? iso.replace("T", " ").slice(0, 16) : "--";
+
+    const colorPill = (c) => {
+      const cls = c === "RED" ? "red" : c === "YELLOW" ? "yellow" : "green";
+      return `<span class="pill ${cls}"><span class="dot"></span>${esc(c)}</span>`;
+    };
+
+    async function loadData() {
+      const days = document.getElementById("days-select").value;
+      const tenant = document.getElementById("tenant-select").value;
+      const mode = document.getElementById("mode-select").value;
+      const params = new URLSearchParams({ days, mode });
+      if (tenant) params.set("tenant", tenant);
+      const res = await fetch(`/api/dashboard?${params.toString()}`);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      state.raw = data;
+      populateFilterOptions();
+      renderAll();
+    }
+
+    function populateFilterOptions() {
+      const stores = state.raw.store_health || [];
+      const brands = [...new Set(stores.map((s) => s.brand).filter(Boolean))].sort();
+      const regions = [...new Set(stores.map((s) => s.level_1).filter(Boolean))].sort();
+      const teams = [...new Set((state.raw.current_issues || []).map((i) => i.owner_team || "Unassigned"))].sort();
+
+      const fill = (id, items, defaultLabel) => {
+        const el = document.getElementById(id);
+        const prev = el.value;
+        el.innerHTML = `<option value="">${defaultLabel}</option>` + items.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+        if (items.includes(prev)) el.value = prev;
+      };
+      fill("brand-filter", brands, "All Brands");
+      fill("region-filter", regions, "All Regions");
+      fill("team-filter", teams, "All Teams");
+
+      const modePill = document.getElementById("mode-pill");
+      modePill.className = `pill ${state.raw.mode === "live" ? "live" : "demo"}`;
+      document.getElementById("mode-label").textContent = state.raw.mode === "live"
+        ? `Live BigQuery (${state.raw.dataset})`
+        : `Simulated Snapshot (${state.raw.dataset})`;
+      document.getElementById("identity-label").textContent = state.raw.identity || "Unknown";
+      const snap = stores[0]?.snapshot_ts ? fmtDate(stores[0].snapshot_ts) : `${state.raw.date_from} -> ${state.raw.date_to}`;
+      document.getElementById("snapshot-label").textContent = `As of ${snap}`;
+
+      const banner = document.getElementById("fallback-banner");
+      if (state.raw.fallback_reason) {
+        banner.classList.remove("hidden");
+        document.getElementById("fallback-text").textContent =
+          `BigQuery live query unavailable in this session (${state.raw.fallback_reason}). Showing schema-faithful simulated data.`;
+      } else if (state.raw.mode === "live" && stores.length === 0) {
+        banner.classList.remove("hidden");
+        document.getElementById("fallback-text").innerHTML =
+          `BigQuery returned 0 rows from <strong>${esc(state.raw.dataset)}</strong> (BigQuery Row Access Policies filter unlisted accounts to 0 rows). Add your account to <code>orchestration/publish/config.dev.yaml</code>, start with <code>--layer build</code>, or switch Data Mode to <strong>Simulated Demo</strong>.`;
+      } else {
+        banner.classList.add("hidden");
+      }
+
+      // Disable tenant switcher if locked by CLI in live mode
+      if (state.raw.mode === "live" && state.raw.identity && state.raw.identity.includes("@")) {
+        document.getElementById("tenant-select").disabled = true;
+      }
+    }
+
+    function getFiltered() {
+      const tenantPick = document.getElementById("tenant-select").value;
+      const tenantFilterId = tenantPick === "A" ? "ACC00001" : tenantPick === "B" ? "ACC00005" : "";
+      const brand = document.getElementById("brand-filter").value;
+      const region = document.getElementById("region-filter").value;
+      const color = document.getElementById("color-filter").value;
+      const q = document.getElementById("search-input").value.trim().toLowerCase();
+
+      const stores = (state.raw.store_health || []).filter((s) => {
+        if (tenantFilterId && s.tenant_id !== tenantFilterId) return false;
+        if (brand && s.brand !== brand) return false;
+        if (region && s.level_1 !== region) return false;
+        if (color && s.status_color !== color) return false;
+        if (q) {
+          const hay = `${s.store_id} ${s.store_name} ${s.driving_alert_name || ""} ${s.owner_team || ""} ${s.tenant_id || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const visibleIds = new Set(stores.map((s) => s.store_id));
+
+      const issues = (state.raw.current_issues || []).filter((i) => visibleIds.has(i.store_id));
+      const downtimes = (state.raw.downtime_intervals || []).filter((d) => visibleIds.has(d.store_id));
+      const workOrders = (state.raw.work_orders || []).filter((w) => visibleIds.has(w.store_id));
+      const lossCases = (state.raw.loss_cases || []).filter((c) => visibleIds.has(c.store_id));
+      return { stores, issues, downtimes, workOrders, lossCases };
+    }
+
+    function renderKPIs(f) {
+      const total = f.stores.length;
+      const red = f.stores.filter((s) => s.status_color === "RED").length;
+      const yellow = f.stores.filter((s) => s.status_color === "YELLOW").length;
+      const green = f.stores.filter((s) => s.status_color === "GREEN").length;
+      const avgUptime = total ? f.stores.reduce((a, s) => a + Number(s.uptime_pct_30d || 0), 0) / total : 0;
+      const totalDtHours = f.stores.reduce((a, s) => a + Number(s.total_downtime_minutes_30d || 0), 0) / 60;
+      const mainDoorIssues = f.issues.filter((i) => i.main_door_indicator).length;
+      const ongoingDt = f.downtimes.filter((d) => d.is_ongoing).length;
+      const longestDt = f.stores.reduce((m, s) => Math.max(m, Number(s.longest_downtime_minutes_30d || 0)), 0);
+      const openWOs = f.workOrders.filter((w) => w.is_open).length;
+      const totalLoss = f.lossCases.reduce((a, c) => a + Number(c.loss_amount || 0), 0);
+
+      document.getElementById("kpi-strip").innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">Active Fleet Status</div>
+          <div class="kpi-value">${total} Stores</div>
+          <div class="kpi-sub">
+            <span style="color:var(--red);font-weight:700;">${red} RED</span>
+            <span style="color:var(--yellow);font-weight:700;">${yellow} YELLOW</span>
+            <span style="color:var(--green);font-weight:700;">${green} GREEN</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">30-Day Fleet Uptime</div>
+          <div class="kpi-value">${fmtPct(avgUptime)}</div>
+          <div class="kpi-sub"><span>${totalDtHours.toFixed(1)} hrs total RED downtime</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Active Door Issues</div>
+          <div class="kpi-value">${f.issues.length}</div>
+          <div class="kpi-sub"><span>${mainDoorIssues} on main exits</span><span>${f.issues.filter(i => !i.owner_team).length} unassigned</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Ongoing RED Outages</div>
+          <div class="kpi-value" style="color:${ongoingDt ? "var(--red)" : "var(--green)"};">${ongoingDt}</div>
+          <div class="kpi-sub"><span>Longest 30d outage: ${fmtDuration(longestDt)}</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">CRM &amp; Loss Prevention</div>
+          <div class="kpi-value">${openWOs} Open WOs</div>
+          <div class="kpi-sub"><span>${f.lossCases.length} LP cases (${fmtMoney(totalLoss)})</span></div>
+        </div>
+      `;
+    }
+
+    function renderOverview(f) {
+      // Donut + reason breakdown
+      const total = Math.max(1, f.stores.length);
+      const red = f.stores.filter((s) => s.status_color === "RED").length;
+      const yellow = f.stores.filter((s) => s.status_color === "YELLOW").length;
+      const green = f.stores.filter((s) => s.status_color === "GREEN").length;
+      const circ = 2 * Math.PI * 52;
+      const rLen = (red / total) * circ;
+      const yLen = (yellow / total) * circ;
+      const gLen = (green / total) * circ;
+
+      const reasons = [
+        ["RED_CRITICAL", "Critical / Main Door Down", "var(--red)"],
+        ["YELLOW_DEGRADED", "Degraded (Secondary / Battery)", "var(--yellow)"],
+        ["YELLOW_UNCLASSIFIED", "Unclassified Alert (No Rule)", "var(--purple)"],
+        ["GREEN_INFO_ONLY", "Informational Only", "var(--cyan)"],
+        ["GREEN_NO_OPEN_ALERTS", "All Clear (No Open Alerts)", "var(--green)"],
+      ];
+      const reasonHtml = reasons.map(([key, label, col]) => {
+        const cnt = f.stores.filter((s) => s.status_reason === key).length;
+        const pct = Math.round((cnt / total) * 100);
+        return `
+          <div class="bar-row">
+            <div class="bar-head"><span>${esc(label)}</span><span class="mono">${cnt} (${pct}%)</span></div>
+            <div class="bar-track"><div class="bar-seg" style="width:${pct}%;background:${col};"></div></div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("status-donut-box").innerHTML = `
+        <svg width="144" height="144" viewBox="0 0 144 144" style="flex-shrink:0;">
+          <circle cx="72" cy="72" r="52" fill="none" stroke="var(--border)" stroke-width="18" />
+          <circle cx="72" cy="72" r="52" fill="none" stroke="var(--red)" stroke-width="18"
+            stroke-dasharray="${rLen} ${circ}" transform="rotate(-90 72 72)" />
+          <circle cx="72" cy="72" r="52" fill="none" stroke="var(--yellow)" stroke-width="18"
+            stroke-dasharray="${yLen} ${circ}" stroke-dashoffset="${-rLen}" transform="rotate(-90 72 72)" />
+          <circle cx="72" cy="72" r="52" fill="none" stroke="var(--green)" stroke-width="18"
+            stroke-dasharray="${gLen} ${circ}" stroke-dashoffset="${-(rLen + yLen)}" transform="rotate(-90 72 72)" />
+          <text x="72" y="69" text-anchor="middle" fill="var(--text)" font-size="22" font-weight="800">${f.stores.length}</text>
+          <text x="72" y="87" text-anchor="middle" fill="var(--muted)" font-size="12">stores</text>
+        </svg>
+        <div style="flex:1 1 220px;">${reasonHtml}</div>
+      `;
+
+      // Brand + Region stacked bars
+      const groups = {};
+      f.stores.forEach((s) => {
+        const key = `${s.brand || "Unknown"} · ${s.level_1 || "Unknown"}`;
+        if (!groups[key]) groups[key] = { RED: 0, YELLOW: 0, GREEN: 0, uptimeSum: 0, n: 0 };
+        groups[key][s.status_color]++;
+        groups[key].uptimeSum += Number(s.uptime_pct_30d || 0);
+        groups[key].n++;
+      });
+      const sortedGroups = Object.entries(groups).sort((a, b) => (b[1].RED - a[1].RED) || (b[1].n - a[1].n));
+      document.getElementById("brand-region-bars").innerHTML = sortedGroups.slice(0, 8).map(([label, g]) => {
+        const up = fmtPct(g.uptimeSum / g.n);
+        return `
+          <div class="bar-row">
+            <div class="bar-head">
+              <span>${esc(label)}</span>
+              <span class="mono">${g.RED}R / ${g.YELLOW}Y / ${g.GREEN}G · ${up}</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-seg" style="width:${(g.RED/g.n)*100}%;background:var(--red);"></div>
+              <div class="bar-seg" style="width:${(g.YELLOW/g.n)*100}%;background:var(--yellow);"></div>
+              <div class="bar-seg" style="width:${(g.GREEN/g.n)*100}%;background:var(--green);"></div>
+            </div>
+          </div>
+        `;
+      }).join("") || `<div class="card-sub">No matching stores.</div>`;
+
+      // Store Watchlist table
+      const rank = { RED: 0, YELLOW: 1, GREEN: 2 };
+      const sorted = [...f.stores].sort((a, b) => {
+        let va = a[state.sortKey], vb = b[state.sortKey];
+        if (state.sortKey === "status_color") { va = rank[va] ?? 9; vb = rank[vb] ?? 9; }
+        if (va == null) return 1;
+        if (vb == null) return -1;
+        if (typeof va === "number" && typeof vb === "number") return (va - vb) * state.sortDir;
+        return String(va).localeCompare(String(vb)) * state.sortDir;
+      });
+      document.getElementById("store-table-count").textContent = `${sorted.length} stores`;
+      document.querySelector("#stores-table tbody").innerHTML = sorted.map((s) => `
+        <tr class="clickable" data-store="${esc(s.store_id)}">
+          <td>${colorPill(s.status_color)}</td>
+          <td><strong>${esc(s.store_name)}</strong><div class="mono" style="color:var(--muted);">${esc(s.store_id)}${s.tenant_id ? ` · ${esc(s.tenant_id)}` : ""}</div></td>
+          <td>${esc(s.brand || "--")}<div style="font-size:12px;color:var(--muted);">${esc(s.level_1 || "")} / ${esc(s.level_3 || "")}</div></td>
+          <td class="num mono">${fmtPct(s.uptime_pct_30d)}</td>
+          <td class="num mono">${fmtDuration(s.total_downtime_minutes_30d)}</td>
+          <td class="num mono">${fmtDuration(s.status_duration_minutes)}</td>
+          <td class="num mono">${s.total_alert_count} (${s.red_alert_count}R)</td>
+          <td class="wrap">${s.driving_alert_name ? `<strong>${esc(s.driving_alert_name)}</strong><div style="font-size:12px;color:var(--muted);">${esc(s.driving_installed_location_name || "")}</div>` : `<span style="color:var(--muted);">${esc(s.status_label)}</span>`}</td>
+          <td>${esc(s.owner_team || (s.status_color === "GREEN" ? "--" : "Unassigned"))}</td>
+        </tr>
+      `).join("");
+
+      document.querySelectorAll("#stores-table tbody tr").forEach((tr) => {
+        tr.addEventListener("click", () => openStoreDrawer(tr.dataset.store));
+      });
+    }
+
+    function renderTriage(f) {
+      const teamCounts = {};
+      f.issues.forEach((i) => {
+        const t = i.owner_team || "Unassigned";
+        if (!teamCounts[t]) teamCounts[t] = { RED: 0, YELLOW: 0, n: 0 };
+        teamCounts[t][i.issue_color === "RED" ? "RED" : "YELLOW"]++;
+        teamCounts[t].n++;
+      });
+      const maxTeam = Math.max(1, ...Object.values(teamCounts).map((x) => x.n));
+      document.getElementById("team-workload-bars").innerHTML = Object.entries(teamCounts)
+        .sort((a, b) => b[1].n - a[1].n)
+        .map(([team, c]) => `
+          <div class="bar-row">
+            <div class="bar-head"><span>${esc(team)}</span><span class="mono">${c.RED} RED · ${c.YELLOW} YEL (${c.n})</span></div>
+            <div class="bar-track">
+              <div class="bar-seg" style="width:${(c.RED/maxTeam)*100}%;background:var(--red);"></div>
+              <div class="bar-seg" style="width:${(c.YELLOW/maxTeam)*100}%;background:var(--yellow);"></div>
+            </div>
+          </div>
+        `).join("") || `<div class="card-sub">No open door issues.</div>`;
+
+      const mainRed = f.issues.filter((i) => i.main_door_indicator && i.issue_color === "RED").length;
+      const mainYel = f.issues.filter((i) => i.main_door_indicator && i.issue_color !== "RED").length;
+      const secIssues = f.issues.filter((i) => !i.main_door_indicator).length;
+      const uncl = f.issues.filter((i) => i.is_unclassified).length;
+      document.getElementById("door-exposure-box").innerHTML = `
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-k">Main Exit RED</div><div class="kv-v" style="color:var(--red);font-size:20px;">${mainRed}</div></div>
+          <div class="kv"><div class="kv-k">Main Exit Yellow</div><div class="kv-v" style="color:var(--yellow);font-size:20px;">${mainYel}</div></div>
+          <div class="kv"><div class="kv-k">Secondary / Other Doors</div><div class="kv-v" style="font-size:20px;">${secIssues}</div></div>
+          <div class="kv"><div class="kv-k">Unclassified (Needs Rule)</div><div class="kv-v" style="color:var(--purple);font-size:20px;">${uncl}</div></div>
+        </div>
+      `;
+
+      const teamFilter = document.getElementById("team-filter").value;
+      const mainOnly = document.getElementById("main-door-only").checked;
+      const rows = f.issues.filter((i) => {
+        if (teamFilter && (i.owner_team || "Unassigned") !== teamFilter) return false;
+        if (mainOnly && !i.main_door_indicator) return false;
+        return true;
+      });
+      document.getElementById("triage-tbody").innerHTML = rows.map((i) => `
+        <tr class="clickable" data-store="${esc(i.store_id)}">
+          <td>${colorPill(i.issue_color)}</td>
+          <td><strong>${esc(i.store_name)}</strong><div class="mono" style="color:var(--muted);">${esc(i.store_id)}</div></td>
+          <td>${esc(i.installed_location_name || "Unknown")}${i.main_door_indicator ? ` <span class="pill red">MAIN</span>` : ""}<div style="font-size:12px;color:var(--muted);">${esc(i.system_type || "")}</div></td>
+          <td><strong>${esc(i.alert_name)}</strong>${i.is_unclassified ? ` <span class="pill yellow">No Rule</span>` : ""}<div style="font-size:12px;color:var(--muted);">${esc(i.severity)}</div></td>
+          <td class="num mono">${i.open_alert_count}</td>
+          <td class="num mono">${fmtDuration(i.age_minutes)}</td>
+          <td>${esc(i.owner_team || "Unassigned")}</td>
+          <td class="wrap">${esc(i.next_step_action || "--")}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="8" style="color:var(--muted);text-align:center;">No open door issues match filters.</td></tr>`;
+
+      document.querySelectorAll("#triage-tbody tr.clickable").forEach((tr) => {
+        tr.addEventListener("click", () => openStoreDrawer(tr.dataset.store));
+      });
+    }
+
+    function renderDowntime(f) {
+      const causes = {};
+      (state.raw.incident_causes || []).forEach((c) => {
+        const k = c.downtime_cause_type || "Other";
+        if (!causes[k]) causes[k] = { total: 0, red: 0, durSum: 0 };
+        causes[k].total += Number(c.incident_count || 0);
+        if (c.counts_as_downtime) causes[k].red += Number(c.incident_count || 0);
+        causes[k].durSum += Number(c.avg_duration_minutes || 0) * Number(c.incident_count || 0);
+      });
+      const maxC = Math.max(1, ...Object.values(causes).map((x) => x.total));
+      document.getElementById("cause-breakdown-bars").innerHTML = Object.entries(causes)
+        .sort((a, b) => b[1].total - a[1].total)
+        .map(([cause, c]) => {
+          const avgM = c.total ? c.durSum / c.total : 0;
+          return `
+            <div class="bar-row">
+              <div class="bar-head"><span><strong>${esc(cause)}</strong></span><span class="mono">${c.total} incidents (${c.red} RED) · avg ${fmtDuration(avgM)}</span></div>
+              <div class="bar-track">
+                <div class="bar-seg" style="width:${(c.red/maxC)*100}%;background:var(--red);"></div>
+                <div class="bar-seg" style="width:${((c.total-c.red)/maxC)*100}%;background:var(--primary);"></div>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+      const worst = [...f.stores].sort((a, b) => a.uptime_pct_30d - b.uptime_pct_30d).slice(0, 10);
+      document.getElementById("worst-uptime-bars").innerHTML = worst.map((s) => {
+        const pct = Math.max(0, Math.min(100, Number(s.uptime_pct_30d) * 100));
+        const col = pct < 95 ? "var(--red)" : pct < 99 ? "var(--yellow)" : "var(--green)";
+        return `
+          <div class="bar-row">
+            <div class="bar-head"><span>${esc(s.store_name)} <span class="mono" style="color:var(--muted);">(${esc(s.store_id)})</span></span><span class="mono">${pct.toFixed(2)}% · ${fmtDuration(s.total_downtime_minutes_30d)}</span></div>
+            <div class="bar-track"><div class="bar-seg" style="width:${pct}%;background:${col};"></div></div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("downtime-count-pill").textContent = `${f.downtimes.length} intervals`;
+      document.getElementById("downtime-tbody").innerHTML = f.downtimes.slice(0, 80).map((d) => `
+        <tr class="clickable" data-store="${esc(d.store_id)}">
+          <td>${d.is_ongoing ? `<span class="pill red"><span class="dot"></span>ONGOING</span>` : `<span class="pill">Resolved</span>`}</td>
+          <td><strong>${esc(d.store_name || d.store_id)}</strong><div class="mono" style="color:var(--muted);">${esc(d.store_id)}</div></td>
+          <td>${esc(d.brand || "--")} · ${esc(d.level_1 || "")}</td>
+          <td class="mono">${fmtDate(d.downtime_start)}</td>
+          <td class="mono">${d.is_ongoing ? "Ongoing" : fmtDate(d.downtime_end)}</td>
+          <td class="num mono">${fmtDuration(d.downtime_minutes)}</td>
+          <td class="num mono">${d.incident_count}</td>
+          <td>${(d.downtime_cause_types || []).map((t) => `<span class="pill blue">${esc(t)}</span>`).join(" ")}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="8" style="color:var(--muted);text-align:center;">No downtime intervals in window.</td></tr>`;
+
+      document.querySelectorAll("#downtime-tbody tr.clickable").forEach((tr) => {
+        tr.addEventListener("click", () => openStoreDrawer(tr.dataset.store));
+      });
+    }
+
+    function renderTrends(f) {
+      const daily = state.raw.alert_trend_daily || [];
+      const w = 640, h = 210, padL = 36, padR = 14, padT = 16, padB = 28;
+      const maxVal = Math.max(5, ...daily.map((d) => Number(d.incident_count || 0)));
+      const barW = daily.length ? Math.max(4, (w - padL - padR) / daily.length - 3) : 10;
+      const barsSvg = daily.map((d, idx) => {
+        const x = padL + idx * ((w - padL - padR) / Math.max(1, daily.length));
+        const totH = ((d.incident_count || 0) / maxVal) * (h - padT - padB);
+        const openH = ((d.open_count || 0) / maxVal) * (h - padT - padB);
+        return `
+          <g>
+            <rect x="${x.toFixed(1)}" y="${(h - padB - totH).toFixed(1)}" width="${barW.toFixed(1)}" height="${totH.toFixed(1)}" rx="2" fill="var(--primary)" opacity="0.65">
+              <title>${esc(d.alert_date)}: ${d.incident_count} total, ${d.open_count} open</title>
+            </rect>
+            <rect x="${x.toFixed(1)}" y="${(h - padB - openH).toFixed(1)}" width="${barW.toFixed(1)}" height="${openH.toFixed(1)}" rx="2" fill="var(--red)"></rect>
+          </g>
+        `;
+      }).join("");
+      const firstLbl = daily[0]?.alert_date || "";
+      const lastLbl = daily[daily.length - 1]?.alert_date || "";
+      document.getElementById("daily-trend-chart").innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;">
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="var(--border)" />
+          <text x="4" y="${padT + 8}" fill="var(--muted)" font-size="12">${maxVal}</text>
+          <text x="4" y="${h - padB}" fill="var(--muted)" font-size="12">0</text>
+          ${barsSvg}
+          <text x="${padL}" y="${h - 6}" fill="var(--muted)" font-size="12">${esc(firstLbl)}</text>
+          <text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="var(--muted)" font-size="12">${esc(lastLbl)}</text>
+        </svg>
+        <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:4px;">
+          <span><span style="display:inline-block;width:10px;height:10px;background:var(--primary);border-radius:2px;"></span> Total Incidents</span>
+          <span><span style="display:inline-block;width:10px;height:10px;background:var(--red);border-radius:2px;"></span> Still Open</span>
+        </div>
+      `;
+
+      // Weekly latest snapshot
+      const weekly = state.raw.alert_trend_weekly || [];
+      const latestWeek = weekly[0]?.week_start;
+      const latestRows = weekly.filter((r) => r.week_start === latestWeek);
+      document.getElementById("weekly-tbody").innerHTML = latestRows.map((r) => {
+        const d = Number(r.week_over_week_change || 0);
+        const badge = d > 0 ? `<span class="pill red">+${d}</span>` : d < 0 ? `<span class="pill green">${d}</span>` : `<span class="pill">0</span>`;
+        return `
+          <tr>
+            <td><strong>${esc(r.alert_name)}</strong></td>
+            <td class="num mono">${r.incident_count}</td>
+            <td class="num mono">${r.prev_week_incident_count}</td>
+            <td class="num">${badge}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="4" style="color:var(--muted);">No weekly trend rows.</td></tr>`;
+
+      // CRM Work Orders
+      const openWOs = f.workOrders.filter((w) => w.is_open);
+      document.getElementById("wo-summary-pill").textContent = `${openWOs.length} open / ${f.workOrders.length} total`;
+      const woTypes = ["REPAIR", "INSPECTION", "INSTALL", "REMOVAL"];
+      const maxWo = Math.max(1, ...woTypes.map((t) => f.workOrders.filter((w) => w.work_type === t).length));
+      document.getElementById("wo-bars").innerHTML = woTypes.map((t) => {
+        const allT = f.workOrders.filter((w) => w.work_type === t).length;
+        const opT = f.workOrders.filter((w) => w.work_type === t && w.is_open).length;
+        return `
+          <div class="bar-row">
+            <div class="bar-head"><span>${t}</span><span class="mono">${opT} open / ${allT} total</span></div>
+            <div class="bar-track">
+              <div class="bar-seg" style="width:${(opT/maxWo)*100}%;background:var(--yellow);"></div>
+              <div class="bar-seg" style="width:${((allT-opT)/maxWo)*100}%;background:var(--green);"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+      document.getElementById("wo-tbody").innerHTML = f.workOrders.slice(0, 10).map((w) => `
+        <tr>
+          <td class="mono">${esc(w.work_order_id)}</td>
+          <td class="mono">${esc(w.store_id || "--")}</td>
+          <td>${esc(w.work_type)}</td>
+          <td><span class="pill ${w.is_open ? "yellow" : "green"}">${esc(w.status)}</span></td>
+          <td class="num mono">${w.age_hours}</td>
+        </tr>
+      `).join("");
+
+      // Loss Prevention Cases
+      const totalLoss = f.lossCases.reduce((a, c) => a + Number(c.loss_amount || 0), 0);
+      document.getElementById("lp-summary-pill").textContent = `${fmtMoney(totalLoss)} total`;
+      const lpStatuses = [["OPEN", "var(--red)"], ["UNDER_REVIEW", "var(--yellow)"], ["CLOSED", "var(--green)"]];
+      const maxLp = Math.max(1, ...lpStatuses.map(([st]) => f.lossCases.filter((c) => c.case_status === st).length));
+      document.getElementById("lp-bars").innerHTML = lpStatuses.map(([st, col]) => {
+        const sub = f.lossCases.filter((c) => c.case_status === st);
+        const amt = sub.reduce((a, c) => a + Number(c.loss_amount || 0), 0);
+        return `
+          <div class="bar-row">
+            <div class="bar-head"><span>${st}</span><span class="mono">${sub.length} cases · ${fmtMoney(amt)}</span></div>
+            <div class="bar-track"><div class="bar-seg" style="width:${(sub.length/maxLp)*100}%;background:${col};"></div></div>
+          </div>
+        `;
+      }).join("");
+      document.getElementById("lp-tbody").innerHTML = f.lossCases.slice(0, 10).map((c) => `
+        <tr>
+          <td class="mono">${esc(c.case_id)}</td>
+          <td class="mono">${esc(c.store_id)}</td>
+          <td><span class="pill ${c.is_open ? "red" : "green"}">${esc(c.case_status)}</span></td>
+          <td class="num mono">${c.items_count}</td>
+          <td class="num mono">${fmtMoney(c.loss_amount)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function openStoreDrawer(storeId) {
+      const s = (state.raw.store_health || []).find((x) => x.store_id === storeId);
+      if (!s) return;
+      const issues = (state.raw.current_issues || []).filter((i) => i.store_id === storeId);
+      const dts = (state.raw.downtime_intervals || []).filter((d) => d.store_id === storeId);
+      const wos = (state.raw.work_orders || []).filter((w) => w.store_id === storeId);
+      const cases = (state.raw.loss_cases || []).filter((c) => c.store_id === storeId);
+
+      const pill = document.getElementById("drawer-status-pill");
+      pill.className = `pill ${s.status_color === "RED" ? "red" : s.status_color === "YELLOW" ? "yellow" : "green"}`;
+      pill.textContent = `${s.status_color} · ${s.status_reason}`;
+      document.getElementById("drawer-title").textContent = `${s.store_name} (${s.store_id})`;
+      document.getElementById("drawer-subtitle").textContent =
+        `${s.brand || ""} · ${s.level_1 || ""} / ${s.level_2 || ""} / ${s.level_3 || ""} · Tenant: ${s.tenant_id || "Internal"}`;
+
+      document.getElementById("drawer-body").innerHTML = `
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-k">30d Uptime</div><div class="kv-v">${fmtPct(s.uptime_pct_30d)}</div></div>
+          <div class="kv"><div class="kv-k">30d Downtime</div><div class="kv-v">${fmtDuration(s.total_downtime_minutes_30d)} (${s.downtime_interval_count_30d} events)</div></div>
+          <div class="kv"><div class="kv-k">Status Since</div><div class="kv-v">${fmtDate(s.status_since)} (${fmtDuration(s.status_duration_minutes)})</div></div>
+          <div class="kv"><div class="kv-k">Owner Team</div><div class="kv-v">${esc(s.owner_team || "Unassigned")}</div></div>
+        </div>
+        <div class="drawer-section">
+          <strong>Driving Reason &amp; Recommended Action</strong>
+          <div style="margin-top:6px;font-size:13px;">${esc(s.status_description)}</div>
+          <div style="margin-top:6px;padding:9px 11px;border-radius:8px;background:var(--primary-soft);border:1px solid rgba(59,130,246,0.3);font-size:13px;">
+            <strong>Next Step:</strong> ${esc(s.next_step_action || s.recommended_action)}
+          </div>
+        </div>
+        <div class="drawer-section">
+          <strong>Open Door Issues (${issues.length})</strong>
+          ${issues.length ? issues.map((i) => `
+            <div style="margin-top:8px;padding:9px;border:1px solid var(--border);border-radius:8px;background:var(--card);">
+              <div style="display:flex;justify-content:space-between;"><strong>${esc(i.installed_location_name || "Door")}</strong>${colorPill(i.issue_color)}</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px;">${esc(i.alert_name)} · Open ${fmtDuration(i.age_minutes)} · ${esc(i.owner_team || "Unassigned")}</div>
+            </div>
+          `).join("") : `<div class="card-sub" style="margin-top:4px;">No open door issues.</div>`}
+        </div>
+        <div class="drawer-section">
+          <strong>Recent Downtime Intervals (${dts.length}) · CRM WOs (${wos.length}) · LP Cases (${cases.length})</strong>
+          <div class="card-sub" style="margin-top:6px;">
+            ${dts.slice(0, 3).map((d) => `<div>• ${d.is_ongoing ? "ONGOING" : fmtDate(d.downtime_start)} — ${fmtDuration(d.downtime_minutes)} (${(d.downtime_cause_types || []).join(", ")})</div>`).join("") || "No downtime intervals."}
+          </div>
+        </div>
+      `;
+      document.getElementById("store-drawer-backdrop").classList.remove("hidden");
+    }
+
+    function renderAll() {
+      if (!state.raw) return;
+      const f = getFiltered();
+      renderKPIs(f);
+      renderOverview(f);
+      renderTriage(f);
+      renderDowntime(f);
+      renderTrends(f);
+    }
+
+    // Event wiring
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.activeTab = btn.dataset.tab;
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+        document.getElementById(`tab-${state.activeTab}`).classList.remove("hidden");
+      });
+    });
+
+    document.querySelectorAll("#stores-table th[data-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const k = th.dataset.sort;
+        state.sortDir = state.sortKey === k ? -state.sortDir : 1;
+        state.sortKey = k;
+        renderOverview(getFiltered());
+      });
+    });
+
+    ["brand-filter", "region-filter", "color-filter", "team-filter", "main-door-only"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", renderAll);
+    });
+    document.getElementById("search-input").addEventListener("input", renderAll);
+    document.getElementById("clear-filters-btn").addEventListener("click", () => {
+      ["brand-filter", "region-filter", "color-filter", "team-filter", "search-input"].forEach((id) => {
+        document.getElementById(id).value = "";
+      });
+      document.getElementById("main-door-only").checked = false;
+      renderAll();
+    });
+    document.getElementById("days-select").addEventListener("change", loadData);
+    document.getElementById("mode-select").addEventListener("change", loadData);
+    document.getElementById("tenant-select").addEventListener("change", loadData);
+    document.getElementById("refresh-btn").addEventListener("click", loadData);
+    document.getElementById("theme-btn").addEventListener("click", () => {
+      const html = document.documentElement;
+      html.setAttribute("data-theme", html.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+    document.getElementById("drawer-close-btn").addEventListener("click", () => {
+      document.getElementById("store-drawer-backdrop").classList.add("hidden");
+    });
+    document.getElementById("store-drawer-backdrop").addEventListener("click", (e) => {
+      if (e.target.id === "store-drawer-backdrop") e.currentTarget.classList.add("hidden");
+    });
+
+    loadData().catch((err) => {
+      document.getElementById("fallback-banner").classList.remove("hidden");
+      document.getElementById("fallback-text").textContent = `Error loading dashboard: ${err.message}`;
+    });
+  </script>
+</body>
+</html>
