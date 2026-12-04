@@ -1,0 +1,4 @@
+google-auth>=2
+requests>=2
+pytest>=7
+google-cloud-bigquery>=3  # forecast only (read-only extraction); estimate does not need it

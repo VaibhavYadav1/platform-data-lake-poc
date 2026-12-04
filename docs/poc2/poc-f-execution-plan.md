@@ -6,7 +6,7 @@
 | **Owners**    | Dev 1 (lead: F2, F3, F4, F6, F7, F8). Dev 5 (F1, F5, F6, F8, F9 stretch)                                      |
 | **Helpers**   | Dev 2 (tenant-identity runs on Day 11, D10), Dev 3 (helps F2, Days 10–11), Dev 4 (reviews F4, daily cost check) |
 | **Days**      | 7–12                                                                                                         |
-| **Status**    | Not started                                                                                                  |
+| **Status**    | In progress — cost estimator tooling (BigQuery + Cloud Run jobs) & `cost_estimator_reporting` built; `F1`–`F6`, `F8`, `cost-model.md`, and acceptance tests remaining |
 
 This document turns POC F into an ordered set of steps. The detailed plan stays the authority: if the two
 disagree, the plan wins and this file is corrected. Points this file adds that the plan doesn't state are marked
@@ -46,6 +46,16 @@ _how_ to decide, not GKS's real bill.
 - A Looker Studio report on `wh_dev`, with viewer's credentials, shows different rows to two tenant users.
 - Both reservations are destroyed and `scale` is deleted.
 
+**Current implementation snapshot (2026-12-02, branch `POC-F-Cost-Estimation`):**
+
+| Area | Status | Completed | Missing / Remaining |
+| --- | --- | --- | --- |
+| **F7 Cost Estimator Tooling (BigQuery & Cloud Run)** | **Completed (tooling)** | `scripts/cost_estimator/main.py` (BigQuery estimator, actuals forecaster, `--free-tier enabled\|disabled`, `dashboard-html`, `--export-bigquery`), `scripts/cost_estimator/estimate.py` (Cloud Run jobs estimator from Terraform + live executions), `cost_estimator_reporting` (7 tables + 11 `v_*` views, run `first-manual-export-20261130`), `billing_export`, `cost_tracking.simulator_cost_estimates`, `docs/POC-F-cost-estimator-vs-actual.md` | Populate `docs/poc2/cost-model.md` (S1–S3, `wh_dev`→`scale` growth, `RESERVATIONS_TIMELINE` overhead, break-even), re-verify estimator vs. actuals above 1 TiB free tier; *(optional)* refresh export, Looker Studio cost report (`LOOKER_STUDIO_SETUP.md`), scheduled job (`AUTOMATION_AND_SECURITY.md`) |
+| **Prereqs (`0.9` Spike 4, `C10`, `C11`)** | **Partial** | `wh_dev` core marts/facts (`C5`, `D4`, `E2`, `E4`) live; native MV SQL in `orchestration/publish/objects/` | Answer Spike 4 in `docs/poc2/spikes.md`; enable native MVs in `orchestration/publish/tables.yaml`; re-enable `fct_case` (needed for `q8`) |
+| **F1–F4, F6, F8 (Scale & Benchmarking)** | **Not started** | Stub READMEs in `scripts/benchmark/`, `scripts/scale/`, `terraform/modules/reservations/`, `docs/poc2/benchmark-results.md` | 14 SQL variants + expected CSVs (`F1`), `scale` dataset + 50M-row data (`F2`), `scripts/benchmark/run.py` + `ops_dev.benchmark_result` (`F3`), `reservations` module (`F4`), 3-cell benchmark runs (`F6`), `docs/poc2/benchmark-results.md` (`F8`) |
+| **F5 (Looker Studio Tenant Report, `AT-24`/`D10`)** | **Not started** | `human_readers` & `sa-tenant-{a,b}-user` configured in Terraform | Map tenant A/B accounts in `store_access` + `map_tenant_access`; create Looker Studio report on `wh_dev.mv_store_health` & `wh_dev.fct_alert` (Viewer's credentials); capture screenshots |
+| **Acceptance (`AT-30`, `AT-34`) & Teardown** | **Not started** | — | Create `scripts/acceptance/at30_benchmark.py` and `at34_physical_design.py`; destroy reservations & delete `scale` on Day 12 |
+
 **How the pieces fit:**
 
 ```
@@ -62,7 +72,9 @@ F2 scale data (scale.*) ◄── read by ── BigQuery ── under set-up: o
                                          ops_dev.benchmark_result
                                           │                      │
                                           ▼                      ▼
-                          F8 benchmark-results.md     F7 cost-model.md ◄── Day 9 micro-batch jobs
+                          F8 benchmark-results.md     F7 cost-model.md ◄── scripts/cost_estimator/
+                                                                            ├─ main.py (BigQuery + billing_export + cost_estimator_reporting)
+                                                                            └─ estimate.py (Cloud Run jobs from Terraform + executions)
 F5 Looker Studio on wh_dev (viewer's credentials) ──► AT-24 dashboard part (with D10)
 ```
 
@@ -72,20 +84,20 @@ F5 Looker Studio on wh_dev (viewer's credentials) ──► AT-24 dashboard part
 
 Check these before starting the task that needs them. If one slips, tell Dev 5 at the next stand-up.
 
-| Needed by | Input                                                                                     | Task  | Owner          | Due    |
-| --------- | ----------------------------------------------------------------------------------------- | ----- | -------------- | ------ |
-| F4        | Terraform skeleton, with the `reservations` module wired into `terraform/shared`, off     | 0.2   | Dev 4          | Day 2  |
-| F2, F6    | Spike 4: can a native materialized view sit on a table with row policies and a required partition filter, and what does a tenant see? | 0.9 | Dev 1 | Day 2 |
-| F4, F6    | D-21 confirmed: reservations in `us-central1`                                             | 0.1   | Dev 5          | G5     |
-| F7        | Budget alerts live, billing report filtered on `poc=phase2`                               | 0.8   | Dev 4          | Day 1  |
-| F1        | The marts the POC 1 questions read: `mv_store_health`, `mv_current_issues`, `mv_downtime_interval`, `mv_alert_trend_weekly`, `fct_alert`, `fct_alert_history` | C5 | Dev 1, Dev 5 | Day 8 |
-| F1        | Story tables: `fct_case`, `fct_wheel_event`, `mv_cart_count_daily`, `dim_date`            | C10   | Dev 4, Dev 1, Dev 5 | Day 8 |
-| F2        | Physical design in `wh`: partitioning, clustering, the two native views                   | C11   | Dev 1          | Day 9  |
-| F2, F5    | Row policy SQL in `orchestration/publish/policies/`, applied on `wh_dev`                  | D4    | Dev 2          | Day 7  |
-| F3        | Impersonation pattern for test identities (`google.auth.impersonated_credentials`)        | D5    | Dev 2          | Day 8  |
-| F5        | Two team members' Google accounts mapped to tenants A and B in `store_access`, and named in the tenant policy's grantee list | D3, D4 | Dev 5, Dev 2 | Day 10 |
-| F7        | One normal day of micro-batch runs in `dev`                                               | E4    | Dev 4          | Day 9  |
-| F6        | CD applying `terraform/shared` on merge                                                   | E2    | Dev 4          | Day 6  |
+| Needed by | Input                                                                                     | Task  | Owner          | Due    | Status (2026-12-02) |
+| --------- | ----------------------------------------------------------------------------------------- | ----- | -------------- | ------ | ------------------- |
+| F4        | Terraform skeleton, with the `reservations` module wired into `terraform/shared`, off     | 0.2   | Dev 4          | Day 2  | Stub README only (`reservations` not wired yet) |
+| F2, F6    | Spike 4: can a native materialized view sit on a table with row policies and a required partition filter, and what does a tenant see? | 0.9 | Dev 1 | Day 2 | **Pending** (`spikes.md`) |
+| F4, F6    | D-21 confirmed: reservations in `us-central1`                                             | 0.1   | Dev 5          | G5     | **Done** |
+| F7        | Budget alerts live, billing report filtered on `poc=phase2`                               | 0.8   | Dev 4          | Day 1  | **Done** (`billing_export` live) |
+| F1        | The marts the POC 1 questions read: `mv_store_health`, `mv_current_issues`, `mv_downtime_interval`, `mv_alert_trend_weekly`, `fct_alert`, `fct_alert_history` | C5 | Dev 1, Dev 5 | Day 8 | **Done** (`wh_dev`) |
+| F1        | Story tables: `fct_case`, `fct_wheel_event`, `mv_cart_count_daily`, `dim_date`            | C10   | Dev 4, Dev 1, Dev 5 | Day 8 | **Partial** (`fct_wheel_event`, `dim_date` live; `fct_case` disabled, `mv_cart_count_daily` only in `build_dev`) |
+| F2        | Physical design in `wh`: partitioning, clustering, the two native views                   | C11   | Dev 1          | Day 9  | **Partial** (partitioning/clustering live; native views `objects: []` waiting on Spike 4) |
+| F2, F5    | Row policy SQL in `orchestration/publish/policies/`, applied on `wh_dev`                  | D4    | Dev 2          | Day 7  | **Done** (`wh_dev`) |
+| F3        | Impersonation pattern for test identities (`google.auth.impersonated_credentials`)        | D5    | Dev 2          | Day 8  | **Done** (`scripts/security/`) |
+| F5        | Two team members' Google accounts mapped to tenants A and B in `store_access`, and named in the tenant policy's grantee list | D3, D4 | Dev 5, Dev 2 | Day 10 | **Partial** (`human_readers` in `tfvars`; `D10` not run yet) |
+| F7        | One normal day of micro-batch runs in `dev`                                               | E4    | Dev 4          | Day 9  | **Done** (`ops_dev.pipeline_run_steps`) |
+| F6        | CD applying `terraform/shared` on merge                                                   | E2    | Dev 4          | Day 6  | **Done** (`poc-infra-apply`) |
 
 ---
 
@@ -451,15 +463,18 @@ the dashboard part of AT-24, checked with Dev 2 in D10.
 break-even point. Start the draft on Day 11 with the on-demand figures; fill in the Enterprise figures on Day 12.
 **(added)**
 
-**Steps:**
+**Already built in `scripts/cost_estimator/` (added):**
+- **BigQuery estimator & forecaster (`main.py`):** retrieves live Cloud Billing Catalog API list prices, forecasts monthly/quarterly/annual BigQuery cost from `JOBS_BY_PROJECT` / `__TABLES__` / `billing_export` (`--free-tier enabled|disabled`), exports to `cost_estimator_reporting` (7 tables + 11 `v_*` views, already deployed in `gks-datalake-poc2-dev` with `first-manual-export-20261130`), and builds a standalone HTML dashboard (`dashboard-html`). Verified against Nov 24–26 billing export in `docs/POC-F-cost-estimator-vs-actual.md`.
+- **Cloud Run jobs estimator (`estimate.py`):** prices `poc-source-simulator`, `poc-crm-loader`, and `poc-dbt-runner-dev` from Terraform configs (`job_configs.yaml`) and live execution durations.
+- **Still remaining for F7:** populate `docs/poc2/cost-model.md` with the S1–S3 monthly scenarios, `wh_dev`→`scale` growth scaling, Day 12 `RESERVATIONS_TIMELINE` overhead factor, break-even analysis, and post-benchmark estimator-vs-actual check above the 1 TiB free tier (plus optional Looker Studio setup on `cost_estimator_reporting` / scheduled job per `scripts/cost_estimator/dashboard/AUTOMATION_AND_SECURITY.md`).
 
-1. **Measured workload,** from `region-us-central1.INFORMATION_SCHEMA.JOBS_BY_PROJECT`:
-   - **one normal day of micro-batch runs (Day 9):** jobs by `sa-dwh-writer-dev` on that day. Sum
-     `total_bytes_billed` and `total_slot_ms`;
+**Steps (using `scripts/cost_estimator/` + benchmark data):**
+
+1. **Measured workload,** using `scripts/cost_estimator/main.py forecast --from-actual` (which already extracts `region-us-central1.INFORMATION_SCHEMA.JOBS_BY_PROJECT`, `JOBS_TIMELINE_BY_PROJECT`, `<dataset>.__TABLES__`, and `billing_export`), plus `estimate.py` for Cloud Run job runtimes/costs:
+   - **one normal day of micro-batch runs (Day 9):** jobs by `sa-dwh-writer-dev` on that day (`total_bytes_billed` and `total_slot_ms`) plus Cloud Run job cost (`poc-source-simulator`, `poc-crm-loader`, `poc-dbt-runner-dev`) from `estimate.py --live-durations`;
    - **the benchmark queries:** from `ops_dev.benchmark_result`, the p50 bytes and slot time per query;
-   - **storage:** `INFORMATION_SCHEMA.TABLE_STORAGE` for `wh_dev`, `build_dev`, `raw_*` and `scale`, active and
-     long-term logical bytes.
-2. **Three scenarios per month:**
+   - **storage:** `INFORMATION_SCHEMA.TABLE_STORAGE` (or `__TABLES__` snapshot) for `wh_dev`, `build_dev`, `raw_*` and `scale`, active and long-term logical bytes.
+2. **Three scenarios per month** (price with `scripts/cost_estimator/main.py estimate` for BigQuery on-demand/Enterprise/BI Engine/streaming/Storage API + `estimate.py` for Cloud Run jobs):
 
    | Scenario | Workload                                                                         |
    | -------- | -------------------------------------------------------------------------------- |
@@ -472,23 +487,24 @@ break-even point. Start the draft on Day 11 with the on-demand figures; fill in 
    - **10× and 100× (added):** we have each query at two sizes, `wh_dev` and `scale`. Use the observed growth in
      bytes and slot time between them to scale up, rather than assuming linear growth. Write down the method,
      and show the linear figure beside it.
-3. **Prices** from the BigQuery pricing page on the day, with the date written down. **Never in code.**
-   - on-demand per TiB;
-   - Enterprise per slot-hour;
-   - BI Engine per GiB-hour;
-   - storage, active and long-term.
-4. **On-demand cost** = TiB billed × price, after the free monthly allowance.
-5. **Editions cost** = slot-hours × price.
+3. **Prices** retrieved from the Cloud Billing Catalog API (`scripts/cost_estimator/main.py prices --region us-central1` and `estimate.py`), with the retrieval date written down in `cost-model.md`. **Never hardcode prices in code.**
+   - BigQuery on-demand per TiB, Enterprise per slot-hour, BI Engine per GiB-hour, storage (active/long-term), streaming/Storage API;
+   - Cloud Run jobs vCPU-seconds, GiB-seconds, and requests (`estimate.py`).
+4. **On-demand cost** = TiB billed × price, after the free monthly allowance (`--free-tier enabled` vs `--free-tier disabled` in `main.py`).
+5. **Editions cost** = slot-hours × price (`--enterprise` in `main.py`).
    - Slot-hours = `SUM(total_slot_ms) / 3.6e6`, plus an allowance for autoscaling steps and the one-minute
      minimum, plus any baseline × 730 hours.
    - **Measure the allowance (added):** from the Day 12 Enterprise run, compare the slots the autoscaler actually
      held (per minute, from `INFORMATION_SCHEMA.RESERVATIONS_TIMELINE`) with `SUM(total_slot_ms)` for the same
      window. Their ratio is the overhead factor. If the Enterprise run was cut, use an assumed factor and say so.
-6. **BI Engine:** 10 GB × hours a month × price, as an extra line on either option.
+6. **BI Engine:** 10 GB × hours a month × price (`--bi-engine` in `main.py`), as an extra line on either option.
 7. **Break-even:** the monthly TiB at which on-demand and editions cost the same. Show it for each scenario.
    - If editions cost per TiB (slot-hours per TiB × slot price) is above the on-demand price at every volume, there
      is no break-even with autoscaling only. Say so, and show where a baseline or a commitment would change that.
-8. **The document says** that it is based on a generated workload: it shows the method, not GKS's cost. It lists
+8. **Actual-vs-estimated reconciliation & reporting (added):**
+   - Repeat the `docs/POC-F-cost-estimator-vs-actual.md` comparison on the benchmark window once usage exceeds the 1 TiB free tier.
+   - Refresh `cost_estimator_reporting` via `main.py forecast --export-bigquery` and regenerate `dashboard-html` (or build the Looker Studio cost report per `scripts/cost_estimator/dashboard/LOOKER_STUDIO_SETUP.md`).
+9. **The document says** that it is based on a generated workload: it shows the method, not GKS's cost. It lists
    every assumption.
 
 **Outline of `cost-model.md`:**
@@ -613,9 +629,9 @@ whether to enforce them.
 
 **G5, Day 2**
 
-- [ ] **(plan)** Spikes answered (0.9), including spike 4 (Dev 1)
-- [ ] **(plan)** Budget alerts live (0.8)
-- [ ] **(plan)** D-21 confirmed: reservations in `us-central1`
+- [ ] **(plan)** Spikes answered (0.9), including spike 4 (Dev 1) *(Spikes 1–3 done in `docs/poc2/spikes.md`; Spike 4 still pending)*
+- [x] **(plan)** Budget alerts live (0.8) *(billing export `billing_export` and cost estimator tooling also live)*
+- [x] **(plan)** D-21 confirmed: reservations in `us-central1`
 
 **G6, Day 6**
 
@@ -623,6 +639,7 @@ whether to enforce them.
 
 **G7, Day 10**
 
+- [x] **(extra)** F7 (tooling): BigQuery + Cloud Run jobs cost estimator (`scripts/cost_estimator/`), `cost_estimator_reporting` dataset, and initial billing reconciliation (`docs/POC-F-cost-estimator-vs-actual.md`) done
 - [ ] **(extra)** F1: 14 variants reviewed, expected answers saved
 - [ ] **(extra)** F3: the dry run works; the rehearsal on `wh_dev` is done
 - [ ] **(extra)** F4: plans correct with each flag on and both off

@@ -1,0 +1,51 @@
+# Cloud Run Job Configurations for Cost Estimation
+#
+# runs_per_month = runs_per_hour x hours_per_day x days_per_week x weeks_per_month
+# Read from Terraform (terraform_files), so not repeated here:
+#   cpu, memory_gib, timeout_seconds  <- the Cloud Run job resource, matched by job name
+#   runs_per_hour                     <- the job's cron: scheduler_job (a Cloud Scheduler job name) or
+#                                        schedule_variable (a Terraform variable holding the cron; .tfvars wins)
+#   hours_per_day, days_per_week      <- the night-off / morning-on crons named in active_window
+# Still set here: avg_duration_seconds and weeks_per_month (not in Terraform).
+# avg_duration_seconds is only a fallback, used when --live-durations finds no executions.
+# Precedence: --set JOB.FIELD=VALUE > Terraform > this file. Use --no-terraform to ignore Terraform
+# (then cpu, memory_gib, timeout_seconds and the schedule fields must be written in this file).
+
+# Paths are relative to this file.
+terraform_files:
+  - ../../terraform/modules/run_jobs/main.tf        # dbt runner, crm loader
+  - ../../terraform/shared/simulator.tf             # simulator job and its scheduler
+  - ../../terraform/env/micro_batch.tf              # micro_batch_schedule default
+  - ../../terraform/env/dev.tfvars                  # micro_batch_schedule for dev (wins over the default)
+  - ../../terraform/modules/workflows/variables.tf  # night-off / morning-on crons
+
+# The pipeline runs from morning_on to night_off, on the days morning_on fires.
+active_window:
+  off_variable: night_off_schedule
+  on_variable: morning_on_schedule
+
+jobs:
+  - name: poc-source-simulator
+    description: Source simulator - generates G2 changes, case events, CRM exports
+    scheduler_job: poc-simulator-tick
+    avg_duration_seconds: 40
+    weeks_per_month: 4
+    notes: "Cloud Scheduler, every 5 minutes"
+
+  - name: poc-crm-loader
+    description: CRM loader - processes CRM exports from GCS to BigQuery
+    schedule_variable: micro_batch_schedule
+    avg_duration_seconds: 30
+    weeks_per_month: 4
+    notes: "Started by micro_batch workflow, every 15 minutes"
+
+  - name: poc-dbt-runner-dev
+    description: dbt runner with publish.py - runs dbt build and publishes to BigQuery
+    schedule_variable: micro_batch_schedule
+    avg_duration_seconds: 180
+    weeks_per_month: 4
+    notes: "Started by micro_batch workflow, every 15 minutes in dev"
+
+# Defaults for --region / --project
+region: us-central1
+project: gks-datalake-poc2-dev
