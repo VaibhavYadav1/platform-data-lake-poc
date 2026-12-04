@@ -34,10 +34,6 @@ sources:
           error_after: {count: 30, period: minute}
         columns: [{name: history_id, data_tests: [not_null]}]
       - name: g2_store_access
-        config:
-          # Same switch as stg_g2__store_access and map_tenant_access (D3): off until Datastream has created the
-          # table, which happens once G2 store_access has rows (python -m simulator store-access-seed).
-          enabled: "{{ var('enable_store_access', false) }}"
         columns:
           - {name: principal, data_tests: [not_null]}
           - {name: crm_account_id, data_tests: [not_null]}
@@ -65,11 +61,9 @@ sources:
     schema: "{{ var('lpos_raw_dataset', 'raw_lpos') }}"
     tables:
       - name: case_event
-        config:
-          enabled: false  # Dataset not available yet or no access
         loaded_at_field: publish_time
         freshness: {warn_after: {count: 5, period: minute}, error_after: {count: 30, period: minute}}
-        columns: [{name: event_id}]
+        columns: [{name: event_id, data_tests: [not_null]}]
 
   - name: sim_g2_datalake
     database: "{{ var('g2dl_project', target.project) }}"

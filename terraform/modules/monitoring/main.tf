@@ -227,27 +227,37 @@ locals {
     crm_guard_tripped = {
       title = "POC: a CRM export was held"
       doc   = <<-EOT
-        **What happened:** The CRM loader held an export because more than half of the account rows changed between two consecutive exports (DQ42).
+        **What happened:** The CRM loader held an export because more than half of the account rows changed between two consecutive exports (DQ42). Nothing from that export was loaded, and later exports wait behind it.
 
-        **This is a data-quality guard, not a pipeline failure.** The CRM step holds the export until a person approves it.
+        **This is a data-quality guard, not a pipeline failure.** The loader ended normally and the pipeline went on with the data loaded so far. The export stays held until a person approves it.
 
         **Immediate steps:**
-        1. Find the held export (confirm the column names with `bq show raw_crm.load_log`):
+        1. Find the held export. The newest row of an export in `load_log` is its current state:
            ```sql
-           SELECT folder, changed_pct, row_count, loaded_at
-           FROM raw_crm.load_log
-           WHERE status = 'HELD'
-           ORDER BY loaded_at DESC LIMIT 1;
+           SELECT export_ts,
+                  FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', export_ts) AS approve_with,
+                  ROUND(change_ratio, 4) AS change_ratio,
+                  folder,
+                  error_message,
+                  logged_at
+           FROM `${var.project_id}.raw_crm.load_log`
+           WHERE TRUE
+           QUALIFY ROW_NUMBER() OVER (PARTITION BY export_ts ORDER BY logged_at DESC) = 1
+             AND status = 'HELD' AND NOT approved
+           ORDER BY export_ts;
            ```
-        2. Inspect the export folder in GCS and decide if the change is legitimate.
-        3. If legitimate, approve it:
+        2. Inspect the export folder in GCS (the `folder` column) and decide if the change is legitimate.
+        3. If legitimate, approve it. This only releases the export, it does not load it. Use the `approve_with` value from step 1. The loader needs its bucket, prefix and project as arguments, so all of them are passed:
            ```bash
            gcloud run jobs execute poc-crm-loader \
-             --region=us-central1 \
-             --args="--approve,export_ts=<timestamp>" \
-             --wait
+             --region=us-central1 --project=${var.project_id} --wait \
+             --args="--bucket,${var.project_id}-crm-exports,--prefix,crm,--project,${var.project_id},--approve,export_ts=<approve_with>"
            ```
-        4. If it is a data error, do not edit `raw_crm` by hand: only the loader writes it. Ask Dev 3, who owns the loader.
+        4. Load it by running the loader again with its own settings (the next micro-batch run also does this):
+           ```bash
+           gcloud run jobs execute poc-crm-loader --region=us-central1 --project=${var.project_id} --wait
+           ```
+        5. If it is a data error, do not edit `raw_crm` by hand: only the loader writes it. Ask Dev 3, who owns the loader. Do not approve it: the export stays held and later exports keep waiting behind it.
 
         **This is NOT an E11 forced-failure test.** E11 triggers alert policy 1 (workflow failed), not this one.
       EOT

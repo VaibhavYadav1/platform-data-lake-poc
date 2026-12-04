@@ -39,13 +39,73 @@ models:
         data_tests: [not_null]
   - name: stg_g2__store_access
     description: Current store access grants (principal may see CRM account). principal is a plain email by decision 3.
-    config:
-      enabled: false  # Source table not available yet
+    data_tests:
+      - dbt_utils.unique_combination_of_columns: {combination_of_columns: [principal, crm_account_id]}
     columns:
       - name: principal
         description: "Login email"
+        data_tests: [not_null]
       - name: crm_account_id
         description: "CRM account"
+        data_tests: [not_null]
   - name: stg_g2__heartbeat
     description: Current heartbeat row per source
     columns: [{name: source, description: Key, data_tests: [unique, not_null]}]
+
+# A10 rules, proved on fixtures (heartbeat has few columns, and format: sql fixtures must list every column).
+unit_tests:
+  - name: stg_g2__heartbeat__delete_keeps_last_image
+    description: The newest change is a DELETE, so the key is flagged and keeps the values of its last full row.
+    model: stg_g2__heartbeat
+    given:
+      - input: source('raw_g2', 'g2_heartbeat')
+        format: sql
+        rows: |
+          select 'cdc-test' as source, timestamp '2026-11-24 08:48:11' as beat_at, timestamp '2026-11-24 08:48:11' as updated_at,
+                 struct('u1' as uuid, 1795510091157 as source_timestamp, '1a20cbdbd95/0/24eef48' as change_sequence_number,
+                        'INSERT' as change_type, ['1795510091157', '0/24EEF48'] as sort_keys) as datastream_metadata
+          union all
+          select 'cdc-test', timestamp '2026-11-24 08:49:28', timestamp '2026-11-24 08:49:28',
+                 struct('u2', 1795510168716, '1a20cbeec8c/0/24f3648', 'UPDATE', ['1795510168716', '0/24F3648'])
+          union all
+          select 'cdc-test', cast(null as timestamp), cast(null as timestamp),
+                 struct('u3', 1795510185598, '1a20cbf2e7e/0/24f3770', 'DELETE', ['1795510185598', '0/24F3770'])
+    expect:
+      rows:
+        - {source: cdc-test, beat_at: "2026-11-24 08:49:28", is_deleted: true, deleted_at: "2026-11-24 08:49:45.598"}
+
+  - name: stg_g2__heartbeat__lsn_order_not_text_order
+    description: >
+      Two changes in the same millisecond. As text '0/1000000' sorts before '0/FFFFFF', but it is the later WAL
+      position, so its row must win (cdc.md 4.5).
+    model: stg_g2__heartbeat
+    given:
+      - input: source('raw_g2', 'g2_heartbeat')
+        format: sql
+        rows: |
+          select 'simulator' as source, timestamp '2026-11-24 10:00:00' as beat_at, timestamp '2026-11-24 10:00:00' as updated_at,
+                 struct('u1' as uuid, 1795600000000 as source_timestamp, '1a213e5d800/0/ffffff' as change_sequence_number,
+                        'UPDATE' as change_type, ['1795600000000', '0/FFFFFF'] as sort_keys) as datastream_metadata
+          union all
+          select 'simulator', timestamp '2026-11-24 10:00:01', timestamp '2026-11-24 10:00:01',
+                 struct('u2', 1795600000000, '1a213e5d800/0/1000000', 'UPDATE', ['1795600000000', '0/1000000'])
+    expect:
+      rows:
+        - {source: simulator, beat_at: "2026-11-24 10:00:01", is_deleted: false}
+
+  - name: stg_g2__heartbeat__backfill_loses_same_ms_tie
+    description: Backfill row (empty LSN) loses to a CDC event carrying the same source_timestamp.
+    model: stg_g2__heartbeat
+    given:
+      - input: source('raw_g2', 'g2_heartbeat')
+        format: sql
+        rows: |
+          select 'simulator' as source, timestamp '2026-11-24 10:00:00' as beat_at, timestamp '2026-11-24 10:00:00' as updated_at,
+                 struct('u1' as uuid, 1795600000000 as source_timestamp, '1a213e5d800/0/0' as change_sequence_number,
+                        'INSERT' as change_type, ['1795600000000', ''] as sort_keys) as datastream_metadata
+          union all
+          select 'simulator', timestamp '2026-11-24 10:00:01', timestamp '2026-11-24 10:00:01',
+                 struct('u2', 1795600000000, '1a213e5d800/0/1', 'UPDATE', ['1795600000000', '0/1'])
+    expect:
+      rows:
+        - {source: simulator, beat_at: "2026-11-24 10:00:01", is_deleted: false}

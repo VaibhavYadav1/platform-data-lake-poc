@@ -96,14 +96,67 @@ def test_many_ticks_stay_valid(seeded):
     assert seen["deleted"] > 0 and seen["moved"] > 0 and seen["planted"]
 
 
-def test_failed_step_leaves_heartbeat_stale(seeded):
-    """CASE_TOPIC set but no A7 publisher: the tick fails after the G2 commit, and the heartbeat doesn't move."""
+def test_failed_step_leaves_heartbeat_stale(seeded, monkeypatch):
+    """If a downstream step fails after G2 commits, TickError is raised and the heartbeat doesn't move."""
+    monkeypatch.setattr(tick, "publish_case_events", lambda *a, **kw: (_ for _ in ()).throw(tick.TickError("simulated failure")))
     with psycopg.connect(**seeded) as conn:
         _, _, beat = counts(conn)
-        with pytest.raises(tick.TickError, match="A7"):
+        with pytest.raises(tick.TickError, match="simulated failure"):
             tick.run_tick(conn, rate=1.0, case_topic="projects/p/topics/t", rng=random.Random(5))
         _, _, beat2 = counts(conn)
     assert beat2 == beat
+
+
+def test_failed_wheel_step_aborts_before_heartbeat_offline(monkeypatch):
+    """Offline proof that a wheel-event failure raises TickError and never beats the heartbeat."""
+    beats = []
+
+    class _FakeCur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+    class _NoopG2:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def open_incidents(self, n):
+            pass
+
+        def update_incidents(self, n):
+            pass
+
+        def close_incidents(self, n):
+            pass
+
+        def maybe_delete(self):
+            pass
+
+        def maybe_move_device(self):
+            pass
+
+    monkeypatch.setattr(tick, "G2Changes", _NoopG2)
+    monkeypatch.setattr(tick, "upsert_heartbeat", lambda *args, **kwargs: beats.append(args))
+    monkeypatch.setattr(
+        "simulator.wheel_writer.append_events",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("BigQuery unreachable")),
+    )
+
+    with pytest.raises(tick.TickError, match="wheel_events append failed"):
+        tick.run_tick(_FakeConn(), rate=1.0, g2dl_project="bad-project", rng=random.Random(5))
+    assert beats == []
 
 
 def test_crm_hook_runs_on_every_tick(seeded, monkeypatch):
@@ -125,5 +178,9 @@ def test_cli_tick(seeded, monkeypatch):
     monkeypatch.delenv("CRM_BUCKET", raising=False)
     monkeypatch.delenv("G2DL_PROJECT", raising=False)
     assert main(["tick"]) == 0
-    monkeypatch.setenv("G2DL_PROJECT", "some-project")  # A9 not built: refuse rather than pretend
+    monkeypatch.setenv("G2DL_PROJECT", "some-project")
+    monkeypatch.setattr(
+        "simulator.wheel_writer.append_events",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("BigQuery dataset not found")),
+    )
     assert main(["tick"]) == 1

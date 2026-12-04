@@ -5,14 +5,15 @@
 # Trigger: pull requests to main, created in Terraform. It supplies _PR_NUMBER.
 # Run by hand: gcloud builds submit --config cloudbuild/pr.yaml --substitutions=_PR_NUMBER=0 .
 #
-# Steps without a prerequisite yet (dbt project, Dev 1/Dev 5 check scripts) print a
+# Steps without a prerequisite yet (dbt project, Dev 1 check script) print a
 # "SKIPPED" line and pass, so the check can be required from Day 3. Each skip is removed by
 # its owner's task landing; nothing here needs editing for that.
+# rule-single-definition (B8) is no longer in that group: its script exists, so a missing script fails the build.
 
 substitutions:
   _PR_NUMBER: "0"
   _PY_IMAGE: python:3.12-slim
-  _DBT_LAYERS: "stg prep build dq" # dataset per layer, see generate_schema_name (task 0.4)
+  _DBT_LAYERS: "stg prep build dq ops" # dataset per layer, see generate_schema_name (task 0.4, C7 ops)
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -55,11 +56,8 @@ steps:
       - -c
       - |
         set -eu
-        if [ ! -f scripts/ci/check_model_tests.py ]; then
-          echo "SKIPPED rule-model-tests: scripts/ci/check_model_tests.py not merged yet (C1)"; exit 0
-        fi
         pip install --quiet --no-cache-dir pyyaml
-        python scripts/ci/check_model_tests.py
+        python scripts/ci/check_dbt_conventions.py
 
   - id: rule-single-definition # B8 (Dev 5)
     name: ${_PY_IMAGE}
@@ -69,8 +67,10 @@ steps:
       - -c
       - |
         set -eu
+        # B8 is merged, so this check is required: a missing script fails the build and does not skip it.
         if [ ! -f scripts/ci/check_single_definition.py ]; then
-          echo "SKIPPED rule-single-definition: scripts/ci/check_single_definition.py not merged yet (B8)"; exit 0
+          echo "ERROR rule-single-definition: scripts/ci/check_single_definition.py is missing. The single-definition check (B8) is required: restore the script." >&2
+          exit 1
         fi
         pip install --quiet --no-cache-dir pyyaml
         python scripts/ci/check_single_definition.py

@@ -1,19 +1,27 @@
 # poc-micro-batch-<env> (E4): one pipeline cycle.
 #
-#   init -> ensure_log_table -> single_run -> load_crm -> freshness_src -> build_publish -> freshness
+#   init -> ensure_log_table -> single_run -> load_crm -> check_freshness_gate -> build_publish -> log_freshness
+#        -> fail_if_loader_failed (raises the loader's error, if any, after the cycle has run)
 #
 # Every step writes a row to ops_<env>.pipeline_run_steps (status, error, started_at, finished_at),
 # so the run time of each step is measurable (the whole cycle must stay under 4 minutes).
 #
-# The dbt work runs in the Cloud Run job poc-dbt-runner-<env> (E3): `microbatch` is dbt build and,
-# only if dbt exited 0, publish.py (E5). The job has max_retries = 0; this workflow decides what a
-# failure means:
-#   - load_crm: the loader (poc-crm-loader) gets its bucket and project as command-line arguments. It exits 0 when it
-#     HOLDS an export (change-size guard, DQ42): later exports wait behind the held one, the workflow goes on, and dbt
-#     builds from what was loaded last. It exits 1 when an export FAILED: the workflow stops here and dbt does not run.
-#   - load_crm, build_publish, freshness: a failure fails the workflow (so the "failed poc-*
-#     workflow" alert fires), after the failed step is logged;
-#   - freshness_src: warn only. A stale source is reported, it does not stop the build.
+# All dbt work (source freshness, dbt build + publish.py, and freshness_check) runs inside ONE
+# poc-dbt-runner-<env> Cloud Run job execution (`microbatch` with RUN_SOURCE_FRESHNESS and
+# RUN_FRESHNESS_CHECK env overrides) to eliminate repeated container cold starts, polling, and
+# triple dbt parsing:
+#   - load_crm: the loader (poc-crm-loader) gets its bucket and project as command-line arguments.
+#       * It exits 0 when it HOLDS an export (change-size guard, DQ42): later exports wait behind the held one, the workflow
+#         goes on, and dbt builds from what was loaded last. A held export is NOT a failure. The loader raises the alert
+#         (crm_guard_tripped); this workflow only records it, as a WARNING row `load_crm_held` in pipeline_run_steps, so a
+#         hold can be told apart from a clean load (step check_crm_held; a failing lookup is logged and ignored).
+#       * It exits 1 (or the job fails or times out) when an export FAILED or the loader could not run. The loader removes
+#         the rows of an export it could not finish, so the CDC pipeline, dbt build and publish do not need it and are NOT
+#         stopped: the step is logged FAILED, the cycle goes on, and the workflow fails at the end (fail_if_loader_failed),
+#         so the "failed poc-* workflow" alert still fires. The freshness check runs too, so a stale CRM export is reported.
+#   - build_publish: runs dbt source freshness (warn-only inside entrypoint.sh), dbt build, publish.py, and
+#     (when freshness gate is open) freshness_check. Any non-zero exit fails the workflow after logging. The freshness
+#     check also runs when dbt build or publish failed (entrypoint.sh, G-a); the job then exits with the build's code.
 #
 # single_run: if an older execution of this workflow is still ACTIVE, this one logs SKIPPED and
 # returns. The oldest active execution always runs, so two overlapping runs never both skip.
@@ -23,7 +31,7 @@
 #
 # Run by hand:  gcloud workflows run poc-micro-batch-dev --location us-central1 --data='{}'
 # Arguments (all optional):
-#   env, location, run_crm_loader (bool), run_freshness (bool), dbt_job, crm_job, crm_bucket, crm_prefix,
+#   env, location, run_crm_loader (bool), run_freshness (bool), dbt_job, crm_job, crm_bucket, crm_prefix, crm_dataset,
 #   dbt_timeout_seconds, crm_timeout_seconds
 main:
   params: [args]
@@ -52,6 +60,8 @@ main:
           - crm_job: ${default(map.get(cfg, "crm_job"), "poc-crm-loader")}
           - crm_bucket: ${default(map.get(cfg, "crm_bucket"), sys.get_env("POC_CRM_BUCKET", ""))}
           - crm_prefix: ${default(map.get(cfg, "crm_prefix"), "crm")}
+          # The dataset holding load_log, which check_crm_held reads.
+          - crm_dataset: ${default(map.get(cfg, "crm_dataset"), "raw_crm")}
           # The dbt job's own timeout is 15 minutes; wait a little longer than that.
           - dbt_timeout_seconds: ${default(map.get(cfg, "dbt_timeout_seconds"), 1200)}
           - crm_timeout_seconds: ${default(map.get(cfg, "crm_timeout_seconds"), 900)}
@@ -122,37 +132,106 @@ main:
           started: ${started}
 
     # ---- load_crm ---------------------------------------------------------------------------
+    # A loader problem must not stop what does not depend on it (CDC, dbt build, publish, the freshness check). It is also
+    # not swallowed: it is logged FAILED here, kept in loader_error, and raised at the end by fail_if_loader_failed.
+    - init_loader_status:
+        assign:
+          - loader_error: null
+          - loader_error_message: null
+          - held_count: "0"       # a string: BigQuery returns numbers as strings, and int() of it is always safe
+          - held_exports: ""
     - load_crm:
         switch:
-          - condition: ${run_crm_loader}
+          # No bucket is a setup error, not a reason to skip: a silent skip is how an unfilled raw_crm goes unnoticed.
+          - condition: ${run_crm_loader and crm_bucket == ""}
             steps:
-              # No bucket is a setup error, not a reason to skip: a silent skip is how an unfilled raw_crm goes unnoticed.
-              - check_crm_bucket:
-                  switch:
-                    - condition: ${crm_bucket == ""}
-                      steps:
-                        - log_no_crm_bucket:
-                            call: log_step
-                            args:
-                              ctx: ${ctx}
-                              step_order: 2
-                              step: "load_crm"
-                              entity: ${crm_job}
-                              status: "FAILED"
-                              error: "run_crm_loader is true but no crm_bucket is set (POC_CRM_BUCKET or the crm_bucket argument)"
-                              started: ${sys.now()}
-                        - raise_no_crm_bucket:
-                            raise: "run_crm_loader is true but no crm_bucket is set"
-              - run_crm_loader_job:
-                  call: run_job
+              - log_no_crm_bucket:
+                  call: log_step
                   args:
                     ctx: ${ctx}
-                    job: ${crm_job}
-                    job_args: ${["--bucket", crm_bucket, "--prefix", crm_prefix, "--project", project_id]}
-                    timeout: ${crm_timeout_seconds}
                     step_order: 2
                     step: "load_crm"
-                    warn_only: false
+                    entity: ${crm_job}
+                    status: "FAILED"
+                    error: "run_crm_loader is true but no crm_bucket is set (POC_CRM_BUCKET or the crm_bucket argument)"
+                    started: ${sys.now()}
+              - remember_no_crm_bucket:
+                  assign:
+                    - loader_error: "run_crm_loader is true but no crm_bucket is set"
+                    - loader_error_message: "run_crm_loader is true but no crm_bucket is set (POC_CRM_BUCKET or the crm_bucket argument)"
+          - condition: ${run_crm_loader}
+            steps:
+              - run_crm_loader_job:
+                  try:
+                    call: run_job
+                    args:
+                      ctx: ${ctx}
+                      job: ${crm_job}
+                      job_args: ${["--bucket", crm_bucket, "--prefix", crm_prefix, "--project", project_id]}
+                      job_env: null
+                      timeout: ${crm_timeout_seconds}
+                      step_order: 2
+                      step: "load_crm"
+                      warn_only: false
+                  except:
+                    # run_job has already logged the step as FAILED. Keep the error and go on; it is raised at the end.
+                    as: loader_err
+                    steps:
+                      - remember_loader_failure:
+                          assign:
+                            - loader_error: ${loader_err}
+                            - loader_error_message: ${default(map.get(loader_err, "message"), "unknown error")}
+              # A held export is not a failure (the loader exited 0 and its own alert has fired). Record it separately.
+              - check_crm_held:
+                  switch:
+                    - condition: ${loader_error == null}
+                      steps:
+                        - query_held_exports:
+                            try:
+                              steps:
+                                # The SQL is built from plain strings: Workflows rejects an expression longer than 400
+                                # characters, and only when the workflow is deployed (test_no_expression_is_longer_than_400_characters).
+                                - build_held_query:
+                                    assign:
+                                      - held_sql_start: "SELECT COUNT(*) AS n, STRING_AGG(FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', export_ts), ',' ORDER BY export_ts) AS exports FROM (SELECT export_ts, status, approved, folder FROM `"
+                                      - held_sql_end: ".load_log` WHERE TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY export_ts ORDER BY logged_at DESC) = 1) WHERE status = 'HELD' AND NOT approved AND STARTS_WITH(folder, 'gs://"
+                                - run_held_query:
+                                    call: googleapis.bigquery.v2.jobs.query
+                                    args:
+                                      projectId: ${project_id}
+                                      body:
+                                        query: '${held_sql_start + project_id + "." + crm_dataset + held_sql_end + crm_bucket + "/" + crm_prefix + "/'')"}'
+                                        useLegacySql: false
+                                        timeoutMs: 10000
+                                    result: held_response
+                                - read_held_exports:
+                                    switch:
+                                      - condition: ${len(default(map.get(held_response, "rows"), [])) > 0}
+                                        assign:
+                                          - held_count: ${held_response.rows[0].f[0].v}
+                                          - held_exports: ${held_response.rows[0].f[1].v}
+                            except:
+                              as: held_err
+                              steps:
+                                - log_held_query_failure:
+                                    call: sys.log
+                                    args:
+                                      severity: WARNING
+                                      text: '${"Could not read raw_crm.load_log for held exports, going on: " + default(map.get(held_err, "message"), "unknown error")}'
+                        - report_held_exports:
+                            switch:
+                              - condition: ${int(held_count) > 0}
+                                steps:
+                                  - log_crm_held:
+                                      call: log_step
+                                      args:
+                                        ctx: ${ctx}
+                                        step_order: 2
+                                        step: "load_crm_held"
+                                        entity: ${crm_job}
+                                        status: "WARNING"
+                                        error: '${string(held_count) + " export(s) held, waiting for approval: " + string(held_exports)}'
+                                        started: ${sys.now()}
           - condition: true
             steps:
               - log_load_crm_skipped:
@@ -166,51 +245,19 @@ main:
                     error: "run_crm_loader is false"
                     started: ${sys.now()}
 
-    # ---- freshness_src: warn only -----------------------------------------------------------
-    - freshness_src:
-        call: run_job
-        args:
-          ctx: ${ctx}
-          job: ${dbt_job}
-          job_args: ["dbt", "source", "freshness", "--target", "${env_name}"]
-          timeout: ${dbt_timeout_seconds}
-          step_order: 3
-          step: "freshness_src"
-          warn_only: true
-
-    # ---- build_publish: dbt build, then publish.py if dbt exited 0 --------------------------
-    # E11 passes dbt_vars to force a failure in the middle of the build. entrypoint.sh hands the
-    # extra arguments to `dbt build`. Only this step gets them: source freshness and the freshness
-    # check are separate dbt calls.
-    - prepare_build_args:
-        assign:
-          - build_args: ["microbatch"]
-    - add_dbt_vars:
-        switch:
-          - condition: ${dbt_vars != null}
-            assign:
-              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
-    - build_publish:
-        call: run_job
-        args:
-          ctx: ${ctx}
-          job: ${dbt_job}
-          job_args: ${build_args}
-          timeout: ${dbt_timeout_seconds}
-          step_order: 4
-          step: "build_publish"
-          warn_only: false
-
-    # ---- freshness: runs only when the last successful check is older than the threshold ----
+    # ---- freshness gate: decide before launching the dbt container --------------------------
     # Same 8 minutes as the watchdog (freshness_threshold_seconds). Any problem reading the last check time
     # means "run it": a check that runs too often is harmless, one that never runs is not.
-    - freshness:
+    - freshness_gate:
+        assign:
+          - seconds_since_last: null
+          - should_run_freshness: false
+    - evaluate_freshness_gate:
         switch:
           - condition: ${run_freshness}
             steps:
               - init_freshness_gate:
                   assign:
-                    - seconds_since_last: null
                     - should_run_freshness: true
               - check_last_freshness:
                   try:
@@ -242,32 +289,64 @@ main:
                           args:
                             severity: WARNING
                             text: '${"Could not read the last freshness check time, running the check: " + default(map.get(query_err, "message"), "unknown error")}'
-              - decide_freshness:
-                  switch:
-                    - condition: ${should_run_freshness}
-                      steps:
-                        - run_freshness_check:
-                            call: run_job
-                            args:
-                              ctx: ${ctx}
-                              job: ${dbt_job}
-                              job_args: ["dbt", "run-operation", "freshness_check", "--target", "${env_name}"]
-                              timeout: ${dbt_timeout_seconds}
-                              step_order: 5
-                              step: "freshness"
-                              warn_only: false
-                    - condition: true
-                      steps:
-                        - log_freshness_throttled:
-                            call: log_step
-                            args:
-                              ctx: ${ctx}
-                              step_order: 5
-                              step: "freshness"
-                              entity: ${dbt_job}
-                              status: "SKIPPED"
-                              error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
-                              started: ${sys.now()}
+
+    # ---- build_publish: source freshness (warn-only), dbt build, publish.py, freshness_check ----
+    # E11 passes dbt_vars to force a failure in the middle of the build. entrypoint.sh hands the
+    # extra arguments to `dbt build` only: source freshness and freshness_check do not receive them.
+    - prepare_build_args:
+        assign:
+          - build_args: ["microbatch"]
+    - add_dbt_vars:
+        switch:
+          - condition: ${dbt_vars != null}
+            assign:
+              - build_args: ${list.concat(["microbatch", "--vars"], [dbt_vars])}
+    - prepare_build_env:
+        assign:
+          - build_env:
+              - name: RUN_SOURCE_FRESHNESS
+                value: "true"
+              - name: RUN_FRESHNESS_CHECK
+                value: ${if(should_run_freshness, "true", "false")}
+    - build_publish:
+        call: run_job
+        args:
+          ctx: ${ctx}
+          job: ${dbt_job}
+          job_args: ${build_args}
+          job_env: ${build_env}
+          timeout: ${dbt_timeout_seconds}
+          step_order: 4
+          step: "build_publish"
+          warn_only: false
+
+    # Record freshness step status so the throttle query (`step = 'freshness' AND status = 'SUCCESS'`) stays accurate.
+    - freshness:
+        switch:
+          - condition: ${should_run_freshness}
+            steps:
+              - log_freshness_included:
+                  call: log_step
+                  args:
+                    ctx: ${ctx}
+                    step_order: 5
+                    step: "freshness"
+                    entity: ${dbt_job}
+                    status: "SUCCESS"
+                    error: null
+                    started: ${sys.now()}
+          - condition: ${run_freshness}
+            steps:
+              - log_freshness_throttled:
+                  call: log_step
+                  args:
+                    ctx: ${ctx}
+                    step_order: 5
+                    step: "freshness"
+                    entity: ${dbt_job}
+                    status: "SKIPPED"
+                    error: '${"last successful check " + string(int(double(seconds_since_last))) + "s ago, threshold " + string(freshness_threshold_seconds) + "s"}'
+                    started: ${sys.now()}
           - condition: true
             steps:
               - log_freshness_disabled:
@@ -280,6 +359,26 @@ main:
                     status: "SKIPPED"
                     error: "run_freshness is false"
                     started: ${sys.now()}
+
+    # ---- a loader failure still fails the workflow, after the cycle has run ------------------
+    # CDC, dbt build, publish and the freshness check have run by now. The workflow ends FAILED with the loader's own error,
+    # so the "failed poc-* workflow" alert fires as it did when the loader stopped the cycle.
+    - fail_if_loader_failed:
+        switch:
+          - condition: ${loader_error != null}
+            steps:
+              - log_run_failed_by_loader:
+                  call: log_step
+                  args:
+                    ctx: ${ctx}
+                    step_order: 99
+                    step: "run_total"
+                    entity: ${workflow_id}
+                    status: "FAILED"
+                    error: '${"the CRM loader failed, the rest of the cycle ran: " + loader_error_message}'
+                    started: ${started}
+              - raise_loader_failure:
+                  raise: ${loader_error}
 
     # ---- the whole cycle: its duration is the number to keep under 4 minutes ----------------
     - log_run_total:
@@ -306,7 +405,7 @@ main:
 # FAILED and the error is raised, which fails the workflow.
 # =================================================================
 run_job:
-  params: [ctx, job, job_args, timeout, step_order, step, warn_only]
+  params: [ctx, job, job_args, job_env, timeout, step_order, step, warn_only]
   steps:
     - start:
         assign:
@@ -314,12 +413,25 @@ run_job:
           - run_body: {}
     - add_overrides:
         switch:
+          - condition: ${job_args != null and job_env != null}
+            assign:
+              - run_body:
+                  overrides:
+                    containerOverrides:
+                      - args: ${job_args}
+                        env: ${job_env}
           - condition: ${job_args != null}
             assign:
               - run_body:
                   overrides:
                     containerOverrides:
                       - args: ${job_args}
+          - condition: ${job_env != null}
+            assign:
+              - run_body:
+                  overrides:
+                    containerOverrides:
+                      - env: ${job_env}
     - run:
         try:
           call: googleapis.run.v2.projects.locations.jobs.run

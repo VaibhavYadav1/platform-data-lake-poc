@@ -9,7 +9,7 @@ variable "security_test_runners" {
 }
 
 variable "human_readers" {
-  description = "Internal analyst and the two Looker Studio users (D10), e.g. \"user:a@b.com\". Project job user only."
+  description = "Internal analyst and the Looker Studio viewers group (D10), e.g. \"group:x@googlegroups.com\" or \"user:a@b.com\". Project job user only."
   type        = list(string)
   default     = []
 }
@@ -30,6 +30,12 @@ variable "writers_exist" {
   description = "sa-dwh-writer-dev/int exist (terraform/env applied). False on the first apply: IAM members naming a missing account fail."
   type        = bool
   default     = false
+}
+
+variable "writer_envs" {
+  description = "Environments whose sa-dwh-writer-<env> exists. Only these become fine-grained readers of pii_direct (they tokenise)."
+  type        = list(string)
+  default     = ["dev", "int"]
 }
 
 variable "crm_landing_dataset" {
@@ -69,8 +75,9 @@ module "policy_tags" {
   project_id = var.project_id
   region     = var.region
   fine_grained_readers = concat(
-    var.writers_exist ? [for env in ["dev", "int"] : "serviceAccount:sa-dwh-writer-${env}@${var.project_id}.iam.gserviceaccount.com"] : [],
+    var.writers_exist ? [for env in var.writer_envs : "serviceAccount:sa-dwh-writer-${env}@${var.project_id}.iam.gserviceaccount.com"] : [],
     var.internal_pii_reader != "" ? [var.internal_pii_reader] : [],
+    ["serviceAccount:${google_service_account.cloudbuild.email}"], # E1/D9: dbt build --target ci reads tagged raw columns (access-matrix.md)
   )
   enable_masking = var.enable_masking
   masked_readers = concat(

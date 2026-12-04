@@ -3,7 +3,7 @@
 **Task:** E10  
 **Owner:** Dev 4  
 **Day:** 10  
-**Status:** Written, not yet verified in the cloud (needs a deploy and one micro-batch)
+**Status:** Verified in `dev` (`2026-12-02`) — `datalineage.googleapis.com` enabled, full lineage verified for `wh_dev.fct_alert`, dbt docs + `manifest.json` published (`43/43` models described), screenshots saved under [`docs/poc2/at37-evidence/`](at37-evidence/). (`int` verification waits on E9.)
 
 ---
 
@@ -199,10 +199,10 @@ AT-37 passes, which means:
 - ✓ Every model has a description
 
 **Record the evidence:**
-1. Screenshot of the lineage view showing the path
-2. Screenshot of the docs homepage
-3. Screenshot of one model's page showing description and columns
-4. AT-37 test output showing PASSED
+1. Screenshot of the lineage view showing the path: [`at37-evidence/lineage_wh_dev_fct_alert.jpg`](at37-evidence/lineage_wh_dev_fct_alert.jpg)
+2. Screenshot of the docs homepage: [`at37-evidence/dbt_docs_homepage.png`](at37-evidence/dbt_docs_homepage.png)
+3. Screenshot of one model's page showing description and columns *(optional — `43/43` models verified in `manifest.json`)*
+4. AT-37 test output showing PASSED: [`at37-evidence/at37_dev_output.txt`](at37-evidence/at37_dev_output.txt) (`AT-37 PASSED` for `dev`)
 
 **Save to:** `docs/poc2/at37-evidence/`
 

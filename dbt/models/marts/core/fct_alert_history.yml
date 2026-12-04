@@ -100,3 +100,32 @@ models:
       - name: _dbt_invocation_id
         description: "Lineage"
         data_type: "string"
+
+unit_tests:
+  # AT-18 (A11): incremental merge on history_id skips older changes and preserves soft-deleted events.
+  - name: at18_fct_alert_history_older_change_does_not_overwrite
+    description: "H-1 arrives with an older _source_updated_at and must be skipped; H-2 (new) and H-3 (newer soft-delete) pass."
+    model: fct_alert_history
+    overrides:
+      macros:
+        is_incremental: true
+        tokenize: "cast(null as string)"
+    given:
+      - input: this
+        format: sql
+        rows: |
+          select 'H-1' as history_id, timestamp '2026-11-20 10:00:00' as _source_updated_at
+          union all
+          select 'H-3', timestamp '2026-11-20 10:00:00'
+      - input: ref('stg_g2__alert_history')
+        rows:
+          - {history_id: H-1, incident_id: INC-1, event_timestamp: "2026-11-20 09:00:00", event_type: STATUS_CHANGED, is_deleted: false, deleted_at: null, _source_updated_at: "2026-11-20 09:50:00"}
+          - {history_id: H-2, incident_id: INC-2, event_timestamp: "2026-11-20 10:05:00", event_type: CREATED, is_deleted: false, deleted_at: null, _source_updated_at: "2026-11-20 10:05:00"}
+          - {history_id: H-3, incident_id: INC-1, event_timestamp: "2026-11-20 09:00:00", event_type: RESOLVED, is_deleted: true, deleted_at: "2026-11-20 10:10:00", _source_updated_at: "2026-11-20 10:10:00"}
+      - {input: ref('fct_alert'), rows: []}
+      - {input: ref('status'), rows: []}
+      - {input: ref('int_alert__validated'), rows: []}
+    expect:
+      rows:
+        - {history_id: H-2, is_deleted: false, deleted_at: null, _source_updated_at: "2026-11-20 10:05:00"}
+        - {history_id: H-3, is_deleted: true, deleted_at: "2026-11-20 10:10:00", _source_updated_at: "2026-11-20 10:10:00"}

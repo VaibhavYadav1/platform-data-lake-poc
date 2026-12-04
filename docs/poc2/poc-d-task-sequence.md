@@ -345,18 +345,18 @@
 
 ## POC D at a glance
 
-| Step | Task | Repo location | Status |
+| Step | Task | Repo location | Status (2 Dec 2026) |
 |---|---|---|---|
-| 5 | Personal-data inventory | `docs/poc2/specs.md` §6 | Drafted in `poc-d/` |
-| 6 | D1 spikes 1–3 | `docs/poc2/spikes.md` | Kit ready in `poc-d/`; not yet run |
-| 9 | D2 identities and IAM | `terraform/modules/service_accounts` | Matrix drafted |
-| 10 | Audit sink | `terraform/modules/audit_sink` | Not started |
-| 14 | D9 tags and masking | `terraform/modules/policy_tags`, `scripts/security/tag_raw_columns.py` | Rehearsed in spike 3 |
-| 20 | D3 mapping | `dbt/models/security/map_tenant_access` | Not started |
-| 22 | D4 row policies | `orchestration/publish/policies/` | Rehearsed in `02_policies.sql` |
-| 26 | D5 security suite | `scripts/security/test_access.py` | Impersonation logic in `run_as.py` |
-| 27 | D7 test app | `apps/tenant_reader/` | Not started |
-| 28 | D6 access removal | `scripts/security/` | Waits on POC A's simulator and POC E's micro-batch |
-| 30 | D8 evidence | `docs/poc2/security-report.md` | Not started |
-| 34 | D10 Looker Studio | `docs/poc2/security-report.md` | Waits on POC F |
-| 37–38 | Report and clean-up | `docs/poc2/security-report.md` | – |
+| 5 | Personal-data inventory | `docs/poc2/pii-inventory.md` | Done |
+| 6 | D1 spikes 1–3 | `docs/poc2/spikes.md` | Done |
+| 9 | D2 identities and IAM | `terraform/modules/service_accounts` | Done (incl. PR #15 grants) |
+| 10 | Audit sink | `terraform/modules/audit_sink` | Done (`poc-bq-audit` → `audit_logs`) |
+| 14 | D9 tags and masking | `terraform/modules/policy_tags`, `scripts/security/tag_raw_columns.py` | Done 2 Dec: 5 columns tagged, probe sees SHA-256, dbt still builds |
+| 20 | D3 mapping | `dbt/models/security/map_tenant_access` | Done, live since 1 Dec (PR #13) |
+| 22 | D4 row policies | `orchestration/publish/policies/` | Done, on every tenant-scoped `wh_dev` table |
+| 26 | D5 security suite | `scripts/security/test_access.py` | All 7 cases pass (1-6 on 2 Dec, 7 on 3 Dec during a publish) |
+| 27 | D7 test app | `apps/tenant_reader/` | Run 2 Dec: all checks pass |
+| 28 | D6 access removal | `scripts/security/access_removal.py` | Done 3 Dec: 0 rows 8 min after revoke, back 8 min after grant |
+| 30 | D8 evidence | `scripts/security/evidence.sql` | Done: every refusal linked to its job or audit entry |
+| 34 | D10 Looker Studio | `docs/poc2/security-report.md` §2.3 | Done 2 Dec: analyst 41, A 16, B 8 stores (screenshots) |
+| 37–38 | Report and clean-up | `docs/poc2/security-report.md` | Report complete for `dev` (3 Dec); Looker accounts kept for demos; `int` pending (POC E) |

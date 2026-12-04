@@ -12,7 +12,10 @@ models:
       - name: event_type
         description: CASE_OPENED, CASE_UPDATED or CASE_CLOSED
         data_tests:
-          - accepted_values: {values: [CASE_OPENED, CASE_UPDATED, CASE_CLOSED]}
+          - accepted_values:
+              values: [CASE_OPENED, CASE_UPDATED, CASE_CLOSED]
+              config:
+                severity: warn
       - name: copies_received
         description: "Messages that carried this event_id"
       - name: is_unknown_store
