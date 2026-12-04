@@ -22,7 +22,7 @@ variable "wh_exists" {
 }
 
 variable "human_readers" {
-  description = "Internal analyst and Looker Studio users: viewer on wh_<env>. Same list as terraform/shared."
+  description = "Internal analyst and the Looker Studio viewers group: viewer on wh_<env>. Same list as terraform/shared."
   type        = list(string)
   default     = []
 }

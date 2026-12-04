@@ -296,6 +296,13 @@ def test_policy_files_in_repo_load_and_render():
     assert "{" not in tenant and "{" not in p.policy_sql(CFG, policies[0], "fct_alert")
 
 
+def test_group_principal_renders_as_grantee():
+    # Looker viewers are one Google Group (D10). The filter still hashes SESSION_USER(), the member's own email.
+    cfg = p.Config("proj", "dev", all_rows_principals=("a",), tenant_principals=("group:gks-poc-looker-viewers@googlegroups.com",))
+    tenant = p.policy_sql(cfg, p.load_policies(Path(__file__).resolve().parents[1] / "policies")[1], "fct_alert")
+    assert 'GRANT TO ("group:gks-poc-looker-viewers@googlegroups.com")' in tenant and "SESSION_USER()" in tenant
+
+
 def test_empty_tenant_principals_fail():
     cfg = p.Config("proj", "dev", all_rows_principals=("a",), tenant_principals=())
     with pytest.raises(p.PublishError, match="a principal named in no policy sees zero rows"):
