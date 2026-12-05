@@ -65,21 +65,25 @@ locals {
       config      = "cloudbuild/deploy-simulator.yaml"
       description = "Test, build and deploy poc-source-simulator on pushes touching simulator/"
       files       = ["simulator/**", "sql/g2/**", "cloudbuild/deploy-simulator.yaml"] # sql/g2: schema the simulator tests apply
+      approval    = false
     }
     "poc-deploy-crm-loader" = {
       config      = "cloudbuild/deploy-crm-loader.yaml"
       description = "Test, build and deploy poc-crm-loader on pushes touching loaders/crm/"
       files       = ["loaders/crm/**", "cloudbuild/deploy-crm-loader.yaml"]
+      approval    = false
     }
     "poc-deploy-dbt-runner" = {
       config      = "cloudbuild/deploy-dbt-runner.yaml"
       description = "Build and deploy poc-dbt-runner-{env} and publish dbt docs on pushes touching dbt/ or orchestration/publish/"
       files       = ["dbt/**", "orchestration/publish/**", "cloudbuild/deploy-dbt-runner.yaml"] # the image copies orchestration/publish
+      approval    = false
     }
     "poc-infra-apply" = {
       config      = "cloudbuild/infra.yaml"
       description = "terraform apply shared, dev, int on pushes touching Terraform or the workflow YAMLs it reads"
       files       = ["terraform/**", "orchestration/*.workflow.yaml", "cloudbuild/infra.yaml"] # workflow YAMLs are read with file()
+      approval    = true                                                                       # second gate: a merge creates the build, but nothing is applied until a person approves it
     }
   }
 }
@@ -97,6 +101,15 @@ resource "google_cloudbuild_trigger" "deploy" {
   service_account = google_service_account.cloudbuild_deploy.id
   depends_on      = [google_project_iam_member.cloudbuild_deploy]
 
+  # The build waits in "Pending approval" and runs no step until someone with roles/cloudbuild.builds.approver approves
+  # it (console, or: gcloud builds approve BUILD_ID). Rejecting it cancels the build, so nothing is applied.
+  dynamic "approval_config" {
+    for_each = each.value.approval ? [1] : []
+    content {
+      approval_required = true
+    }
+  }
+
   github {
     owner = var.github_owner
     name  = var.github_repo
@@ -105,4 +118,18 @@ resource "google_cloudbuild_trigger" "deploy" {
       branch = "^main$"
     }
   }
+}
+
+variable "cloudbuild_approvers" {
+  description = "Members who may approve a poc-infra-apply build, for example [\"group:infra-approvers@example.com\"]. Keep the people who merge out of this list. Empty: only project owners can approve."
+  type        = list(string)
+  default     = []
+}
+
+resource "google_project_iam_member" "cloudbuild_approvers" {
+  for_each = toset(var.cloudbuild_approvers)
+
+  project = var.project_id
+  role    = "roles/cloudbuild.builds.approver"
+  member  = each.value
 }
