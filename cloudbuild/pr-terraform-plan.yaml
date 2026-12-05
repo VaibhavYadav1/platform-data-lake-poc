@@ -1,7 +1,8 @@
 # Terraform plan on every pull request to main, posted to the PR as one comment (trigger poc-pr-terraform-plan,
 # terraform/shared/cloudbuild_triggers.tf). Plan: docs/poc2/cicd-monorepo-plan.md, section 14.
 #
-#   fmt -> plan shared, dev, int (read-only, as sa-cloudbuild) -> comment on the PR -> gate (fails if a plan failed)
+#   fmt -> validate (shared, env) -> plan shared, dev, int (read-only, as sa-cloudbuild) -> comment on the PR
+#   -> gate (fails if fmt, validate or a plan failed)
 #
 # It never applies. On merge, poc-infra-apply (cloudbuild/infra.yaml) plans again from main and applies.
 # Runs on every PR, not only on Terraform changes: as a required check it must always report, and a PR that changes
@@ -41,6 +42,26 @@ steps:
         mkdir -p /workspace/plans
         terraform fmt -check -recursive -diff terraform/
         echo $$? > /workspace/plans/fmt.rc
+        exit 0
+
+  # terraform validate on both configurations (dev and int share terraform/env). No state is read: init runs with
+  # -backend=false, so this checks syntax, references and variable types only. Each run has its own TF_DATA_DIR.
+  # Like the plan steps it always exits 0; the gate turns a failure into a red check.
+  - id: validate
+    name: ${_TF_IMAGE}
+    waitFor: [fmt]
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        mkdir -p /workspace/plans; rc=0
+        for d in terraform/shared terraform/env; do
+          echo "== terraform validate: $$d"
+          export TF_DATA_DIR=/tmp/tf-validate-$$(basename $$d)
+          { terraform -chdir=$$d init -input=false -backend=false -no-color \
+            && terraform -chdir=$$d validate -no-color; } || rc=1
+        done
+        echo $$rc > /workspace/plans/validate.rc
         exit 0
 
   # shared, dev and int plan in parallel: separate state, and dev and int each have their own TF_DATA_DIR.
@@ -134,17 +155,18 @@ steps:
           --sha=$COMMIT_SHA \
           --build-url="https://console.cloud.google.com/cloud-build/builds/$BUILD_ID?project=$PROJECT_ID"
 
-  # The check's verdict: red if formatting is off or any plan failed. A plan WITH changes is green: changes are what a
+  # The check's verdict: red if formatting is off, validate failed or any plan failed. A plan WITH changes is green: changes are what a
   # PR is for; the reviewer reads them in the comment.
   - id: gate
     name: ${_PY_IMAGE}
-    waitFor: [comment]
+    waitFor: [comment, validate]
     entrypoint: sh
     args:
       - -c
       - |
         bad=""
         [ "$$(cat /workspace/plans/fmt.rc)" = "0" ] || bad="$$bad fmt"
+        [ "$$(cat /workspace/plans/validate.rc 2>/dev/null)" = "0" ] || bad="$$bad validate"
         for s in shared dev int; do
           rc=$$(cat /workspace/plans/$$s.rc 2>/dev/null || echo missing)
           [ "$$rc" = "0" ] || [ "$$rc" = "skip" ] || bad="$$bad $$s"
