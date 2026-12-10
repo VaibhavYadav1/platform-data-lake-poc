@@ -1,0 +1,240 @@
+version: 2
+models:
+  - name: mv_store_health_option_B
+    description: "Option B (multi-row) for the store health research ticket. Same columns as the real g2_dwh.mv_store_health, plus issue columns. One row per open issue per store, and one row (issue = 'No open issues') for a healthy store. Store-level columns repeat on every row of the store, so do not sum them across rows. Columns marked NO POC SOURCE are always null here."
+    columns:
+      - name: fk_store
+        description: "FK to dim_store. Store identifier."
+        data_type: "string"
+        data_tests: [not_null]
+      - name: store_name
+        description: "Denormalized store name for dashboard display."
+        data_type: "string"
+      - name: health_status
+        description: "Overall health status. One of: 'Critical', 'Warning', 'Healthy'. Mapped from our colours: RED, YELLOW, GREEN."
+        data_type: "string"
+        data_tests:
+          - not_null
+          - accepted_values: {values: [Critical, Warning, Healthy]}
+      - name: urgent_alert_count
+        description: "NO POC SOURCE. Count of unsuppressed alerts on store devices."
+        data_type: "int64"
+      - name: other_alert_count
+        description: "NO POC SOURCE. Count of non-urgent alerts. Reserved for future severity split."
+        data_type: "int64"
+      - name: total_alert_count
+        description: "Total open alerts at this store."
+        data_type: "int64"
+      - name: critical_alert_count
+        description: "Open alerts that colour the store RED (the real table counts Critical, Urgent and Store Action Needed)."
+        data_type: "int64"
+      - name: warning_alert_count
+        description: "Open YELLOW alerts, including unclassified ones."
+        data_type: "int64"
+      - name: top_alert_type
+        description: "Customer-facing name of the most frequent open alert type at this store. NULL if no open alerts."
+        data_type: "string"
+      - name: containment_alert_count
+        description: "NO POC SOURCE. Open alerts from devices in Containment systems."
+        data_type: "int64"
+      - name: purchek_alert_count
+        description: "NO POC SOURCE. Open alerts from devices in Purchek systems."
+        data_type: "int64"
+      - name: system_down_count
+        description: "NO POC SOURCE. Number of systems currently inactive at this store."
+        data_type: "int64"
+      - name: connected_device_count
+        description: "NO POC SOURCE. Devices currently connected at this store."
+        data_type: "int64"
+      - name: total_device_count
+        description: "Total devices installed at this store."
+        data_type: "int64"
+      - name: total_carts
+        description: "NO POC SOURCE. Distinct carts seen in the last 24 hours."
+        data_type: "int64"
+      - name: pushout_24h
+        description: "NO POC SOURCE. Carts pushed out in the last 24 hours. Reserved for future implementation."
+        data_type: "int64"
+      - name: open_work_order_count
+        description: "Active work orders for this store."
+        data_type: "int64"
+      - name: has_open_work_order
+        description: "TRUE if the store has at least one open work order."
+        data_type: "bool"
+      - name: total_downtime_minutes_30d
+        description: "Total outage minutes across all alerts in the rolling 30-day window. 0 for stores with no alert history."
+        data_type: "int64"
+      - name: uptime_pct_30d
+        description: "Uptime fraction 0.0 to 1.0 over the rolling 30-day window. 1.0 for stores with no alert history."
+        data_type: "float64"
+      - name: last_alert_start
+        description: "Most recent alert start_time at this store. NULL if no history."
+        data_type: "timestamp"
+      - name: current_outage_minutes
+        description: "Minutes since the oldest open alert started. NULL if no active alerts."
+        data_type: "int64"
+      - name: last_video_at
+        description: "NO POC SOURCE. Timestamp of the most recent video event at this store."
+        data_type: "timestamp"
+      - name: last_refreshed_at
+        description: "When this snapshot row was computed."
+        data_type: "timestamp"
+      - name: brand
+        description: "Denormalized from dim_store. Brand of the store."
+        data_type: "string"
+      - name: ultimate_parent
+        description: "Denormalized from dim_store. Ultimate parent brand."
+        data_type: "string"
+      - name: level_1
+        description: "Denormalized from dim_store. Corporate hierarchy level 1."
+        data_type: "string"
+      - name: level_2
+        description: "Denormalized from dim_store. Corporate hierarchy level 2."
+        data_type: "string"
+      - name: level_3
+        description: "Denormalized from dim_store. Corporate hierarchy level 3."
+        data_type: "string"
+      - name: level_4
+        description: "Denormalized from dim_store. Corporate hierarchy level 4."
+        data_type: "string"
+      - name: level_5
+        description: "Denormalized from dim_store. Corporate hierarchy level 5."
+        data_type: "string"
+      - name: level_6
+        description: "Denormalized from dim_store. Corporate hierarchy level 6."
+        data_type: "string"
+      - name: level_7
+        description: "Denormalized from dim_store. Corporate hierarchy level 7."
+        data_type: "string"
+      - name: has_purchek
+        description: "NO POC SOURCE. Denormalized from dim_store. True if an active Purchek system is installed."
+        data_type: "bool"
+      - name: purchek_install_date
+        description: "NO POC SOURCE. Go-live date of the Purchek system at this store, or 'Missing Date'."
+        data_type: "string"
+      - name: has_containment
+        description: "NO POC SOURCE. Denormalized from dim_store. True if an active Containment system is installed."
+        data_type: "bool"
+      - name: containment_install_date
+        description: "NO POC SOURCE. Go-live date of the Containment system at this store, or 'Missing Date'."
+        data_type: "string"
+      - name: open_case_count
+        description: "NO POC SOURCE. Active cases linked to open alerts for this store."
+        data_type: "int64"
+      - name: has_open_case
+        description: "NO POC SOURCE. TRUE if the store has at least one open case."
+        data_type: "bool"
+      - name: row_key
+        description: "Option B. fk_store plus issue_id, or fk_store plus '-' for a healthy store."
+        data_type: "string"
+        data_tests: [unique, not_null]
+      - name: issue_count
+        description: "Option B. Open issues for the store (0 for a healthy store)."
+        data_type: "int64"
+      - name: issue_rank
+        description: "Option B. 1 for the worst issue, then older first. Null for a healthy store."
+        data_type: "int64"
+      - name: issue_id
+        description: "Option B. Incident id. Null for a healthy store."
+        data_type: "string"
+      - name: issue
+        description: "Option B. Alert name, or 'No open issues'."
+        data_type: "string"
+      - name: issue_color
+        description: "Option B. Colour of this issue (unclassified counts as YELLOW)."
+        data_type: "string"
+      - name: location
+        description: "Option B. Installed location of the issue's device."
+        data_type: "string"
+      - name: next_steps
+        description: "Option B. Status next step or the alert type's Not Started action."
+        data_type: "string"
+      - name: responsible
+        description: "Option B. Team of the issue's assignee."
+        data_type: "string"
+      - name: open_case
+        description: "NO POC SOURCE. Option B. Open case for the issue."
+        data_type: "string"
+      - name: open_work_orders
+        description: "Option B. Open work order ids of the store, comma separated. Store level, repeated on each row."
+        data_type: "string"
+      - name: pending_po
+        description: "NO POC SOURCE. Option B. Pending purchase order for the issue."
+        data_type: "string"
+      - name: issue_started_at
+        description: "Option B. alert_time of the issue."
+        data_type: "timestamp"
+      - name: tenant_id
+        description: "From dim_store. Not in the real mv_store_health; added because publish.py needs it for the tenant row policy."
+        data_type: "string"
+
+unit_tests:
+  # Ticket acceptance: a store with 0, 1 and 2+ issues. The inputs are given as SQL, so this test needs none of the upstream
+  # tables to exist in the dataset (a dict fixture reads the real table's columns and fails in a new dataset).
+  - name: option_b_stores_with_0_1_and_2_issues
+    description: "S0 healthy gives 1 row, S1 with one issue gives 1 row, S2 with two issues gives 2 rows, worst issue ranked first."
+    model: mv_store_health_option_B
+    given:
+      - input: ref('mv_store_health')
+        format: sql
+        rows: |
+          select 'S0' as store_id, 'Store 0' as store_name, 'GREEN' as status_color, 0 as total_alert_count, 0 as red_alert_count,
+                 0 as yellow_alert_count, 0 as unclassified_alert_count, 0 as total_downtime_minutes_30d, 1.0 as uptime_pct_30d,
+                 cast(null as timestamp) as last_alert_start, timestamp '2026-12-09 12:00:00' as snapshot_ts,
+                 'B' as brand, 'P' as ultimate_parent, 'L1' as level_1, 'L2' as level_2, 'L3' as level_3, 'L4' as level_4,
+                 'L5' as level_5, 'L6' as level_6, 'L7' as level_7, 'T1' as tenant_id
+          union all
+          select 'S1', 'Store 1', 'RED', 1, 1, 0, 0, 30, 0.99, timestamp '2026-12-09 10:00:00', timestamp '2026-12-09 12:00:00',
+                 'B', 'P', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'T1'
+          union all
+          select 'S2', 'Store 2', 'RED', 2, 1, 1, 0, 90, 0.98, timestamp '2026-12-09 11:00:00', timestamp '2026-12-09 12:00:00',
+                 'B', 'P', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'T1'
+      - input: ref('mv_incident_health')
+        format: sql
+        rows: |
+          select 'S1' as store_id, 'I1' as incident_id, 'Connectivity lost' as alert_name, 'RED' as effective_color,
+                 timestamp '2026-12-09 10:00:00' as alert_time, false as is_unclassified, 'AT1' as alert_type_id, true as is_open
+          union all
+          select 'S2', 'I2', 'Connectivity lost', 'RED', timestamp '2026-12-09 09:00:00', false, 'AT1', true
+          union all
+          select 'S2', 'I3', 'Camera offline', 'YELLOW', timestamp '2026-12-09 11:00:00', false, 'AT2', true
+      - input: ref('fct_alert')
+        format: sql
+        rows: |
+          select 'I1' as incident_id, 'D1' as device_id, 'Field Tech' as assignee_team_name, 'ST1' as status_id
+          union all
+          select 'I2', 'D2', 'Field Tech', 'ST1'
+          union all
+          select 'I3', 'D3', 'Remote Support', cast(null as string)
+      - input: ref('dim_device')
+        format: sql
+        rows: |
+          select 'S1' as store_id, 'D1' as device_id, 'Lane 3 reader' as installed_location
+          union all
+          select 'S2', 'D2', 'Lane 3 reader'
+          union all
+          select 'S2', 'D3', 'Entrance overhead cam'
+      - input: ref('status')
+        format: sql
+        rows: |
+          select 'ST1' as status_id, 'Replace NIC' as next_step_action
+      - input: ref('dim_alert_type')
+        format: sql
+        rows: |
+          select 'AT1' as alert_type_id, 'Check the connection' as not_started_next_step_action
+          union all
+          select 'AT2', 'Reboot encoder'
+      - input: ref('int_crm__work_order')
+        format: sql
+        rows: |
+          select 'WO-1' as work_order_id, 'C2' as crm_store_id, 'OPEN' as status, timestamp '2026-12-09 08:00:00' as opened_at
+      - input: ref('int_crm__store')
+        format: sql
+        rows: |
+          select 'C2' as crm_store_id, 'S2' as g2_store_id
+    expect:
+      rows:
+        - {row_key: "S0|-",  fk_store: S0, health_status: Healthy,  issue_count: 0, issue_rank: null, issue: "No open issues", open_work_order_count: 0, total_device_count: 0}
+        - {row_key: "S1|I1", fk_store: S1, health_status: Critical, issue_count: 1, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", current_outage_minutes: 120, total_device_count: 1}
+        - {row_key: "S2|I2", fk_store: S2, health_status: Critical, issue_count: 2, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}
+        - {row_key: "S2|I3", fk_store: S2, health_status: Critical, issue_count: 2, issue_rank: 2, issue: "Camera offline", location: "Entrance overhead cam", next_steps: "Reboot encoder", responsible: "Remote Support", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}

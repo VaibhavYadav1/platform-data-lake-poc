@@ -3,6 +3,8 @@
    The same table holds the DQ39 counts written by the daily full load (plan E6). #}
 {% macro log_dq_results(results) %}
   {% if not execute %}{{ return('') }}{% endif %}
+  {# Local runs that must write nowhere but their own build dataset: dbt test --vars '{skip_dq_log: true}' #}
+  {% if var('skip_dq_log', false) %}{{ return('') }}{% endif %}
   {% set tests = results | selectattr('node.resource_type', 'equalto', 'test') | list %}
   {% if tests | length == 0 %}{{ return('') }}{% endif %}
   {% set target_dataset = '`' ~ target.project ~ '`.`' ~ generate_schema_name('ops', none) ~ '`' %}
