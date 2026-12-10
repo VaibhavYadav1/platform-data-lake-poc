@@ -11,11 +11,11 @@ models:
         description: "Denormalized store name for dashboard display."
         data_type: "string"
       - name: health_status
-        description: "Overall health status. One of: 'Critical', 'Warning', 'Healthy'. Mapped from our colours: RED, YELLOW, GREEN."
+        description: "Overall health status. One of: 'RED', 'YELLOW', 'GREEN'. Same as mv_store_health.status_color."
         data_type: "string"
         data_tests:
           - not_null
-          - accepted_values: {values: [Critical, Warning, Healthy]}
+          - accepted_values: {values: [RED, YELLOW, GREEN]}
       - name: urgent_alert_count
         description: "NO POC SOURCE. Count of unsuppressed alerts on store devices."
         data_type: "int64"
@@ -234,7 +234,7 @@ unit_tests:
           select 'C2' as crm_store_id, 'S2' as g2_store_id
     expect:
       rows:
-        - {row_key: "S0|-",  fk_store: S0, health_status: Healthy,  issue_count: 0, issue_rank: null, issue: "No open issues", open_work_order_count: 0, total_device_count: 0}
-        - {row_key: "S1|I1", fk_store: S1, health_status: Critical, issue_count: 1, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", current_outage_minutes: 120, total_device_count: 1}
-        - {row_key: "S2|I2", fk_store: S2, health_status: Critical, issue_count: 2, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}
-        - {row_key: "S2|I3", fk_store: S2, health_status: Critical, issue_count: 2, issue_rank: 2, issue: "Camera offline", location: "Entrance overhead cam", next_steps: "Reboot encoder", responsible: "Remote Support", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}
+        - {row_key: "S0|-",  fk_store: S0, health_status: GREEN,  issue_count: 0, issue_rank: null, issue: "No open issues", open_work_order_count: 0, total_device_count: 0}
+        - {row_key: "S1|I1", fk_store: S1, health_status: RED, issue_count: 1, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", current_outage_minutes: 120, total_device_count: 1}
+        - {row_key: "S2|I2", fk_store: S2, health_status: RED, issue_count: 2, issue_rank: 1, issue: "Connectivity lost", location: "Lane 3 reader", next_steps: "Replace NIC", responsible: "Field Tech", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}
+        - {row_key: "S2|I3", fk_store: S2, health_status: RED, issue_count: 2, issue_rank: 2, issue: "Camera offline", location: "Entrance overhead cam", next_steps: "Reboot encoder", responsible: "Remote Support", top_alert_type: "Connectivity lost", open_work_orders: "WO-1", open_work_order_count: 1, current_outage_minutes: 180, total_device_count: 2}
