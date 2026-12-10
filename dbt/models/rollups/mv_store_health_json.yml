@@ -1,0 +1,138 @@
+version: 2
+models:
+  - name: mv_store_health_json
+    description: "POC for Option A (JSON column) from the Jira story 'Store Health view: rethink multi-issue row design'. One row per store with a JSON array of issues. Data is seeded for POC purposes, not derived from the alert pipeline."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: fk_store
+        description: "FK to dim_store. Store identifier."
+        data_type: "string"
+        data_tests: [unique, not_null]
+      - name: store_name
+        description: "Denormalized store name for dashboard display."
+        data_type: "string"
+      - name: health_status
+        description: "Overall health status. One of: 'RED', 'YELLOW', 'GREEN'."
+        data_type: "string"
+        data_tests:
+          - accepted_values: {values: [RED, YELLOW, GREEN]}
+      - name: urgent_alert_count
+        description: "Count of unsuppressed alerts on store devices."
+        data_type: "int64"
+      - name: other_alert_count
+        description: "Count of non-urgent alerts. Reserved for future severity split."
+        data_type: "int64"
+      - name: total_alert_count
+        description: "Total open alerts at this store."
+        data_type: "int64"
+      - name: critical_alert_count
+        description: "Open alerts with severity Critical, Urgent, or Store Action Needed."
+        data_type: "int64"
+      - name: warning_alert_count
+        description: "Open alerts with severity Warning."
+        data_type: "int64"
+      - name: top_alert_type
+        description: "Customer-facing name of the most frequent open alert type at this store. NULL if no open alerts."
+        data_type: "string"
+      - name: containment_alert_count
+        description: "Open alerts from devices in Containment systems."
+        data_type: "int64"
+      - name: purchek_alert_count
+        description: "Open alerts from devices in Purchek systems."
+        data_type: "int64"
+      - name: system_down_count
+        description: "Number of systems currently inactive at this store."
+        data_type: "int64"
+      - name: connected_device_count
+        description: "Devices currently connected at this store."
+        data_type: "int64"
+      - name: total_device_count
+        description: "Total devices installed at this store."
+        data_type: "int64"
+      - name: total_carts
+        description: "Distinct carts seen in the last 24 hours."
+        data_type: "int64"
+      - name: pushout_24h
+        description: "Carts pushed out in the last 24 hours. Reserved for future implementation."
+        data_type: "int64"
+      - name: open_work_order_count
+        description: "Active work orders for this store."
+        data_type: "int64"
+      - name: has_open_work_order
+        description: "TRUE if the store has at least one open work order."
+        data_type: "bool"
+      - name: total_downtime_minutes_30d
+        description: "Total outage minutes across all alerts in the rolling 30-day window. 0 for stores with no alert history."
+        data_type: "int64"
+      - name: uptime_pct_30d
+        description: "Uptime fraction 0.0–1.0 over the rolling 30-day window. 1.0 for stores with no alert history."
+        data_type: "float64"
+      - name: last_alert_start
+        description: "Most recent alert start_time at this store. NULL if no history."
+        data_type: "timestamp"
+      - name: current_outage_minutes
+        description: "Minutes since the current open alert started. NULL if no active alerts."
+        data_type: "int64"
+      - name: last_video_at
+        description: "Timestamp of the most recent video event at this store."
+        data_type: "timestamp"
+      - name: last_refreshed_at
+        description: "When this snapshot row was computed."
+        data_type: "timestamp"
+      - name: brand
+        description: "Denormalized from dim_store. Brand of the store."
+        data_type: "string"
+      - name: ultimate_parent
+        description: "Denormalized from dim_store. Ultimate parent brand."
+        data_type: "string"
+      - name: level_1
+        description: "Denormalized from dim_store. Corporate hierarchy level 1."
+        data_type: "string"
+      - name: level_2
+        description: "Denormalized from dim_store. Corporate hierarchy level 2."
+        data_type: "string"
+      - name: level_3
+        description: "Denormalized from dim_store. Corporate hierarchy level 3."
+        data_type: "string"
+      - name: level_4
+        description: "Denormalized from dim_store. Corporate hierarchy level 4."
+        data_type: "string"
+      - name: level_5
+        description: "Denormalized from dim_store. Corporate hierarchy level 5."
+        data_type: "string"
+      - name: level_6
+        description: "Denormalized from dim_store. Corporate hierarchy level 6."
+        data_type: "string"
+      - name: level_7
+        description: "Denormalized from dim_store. Corporate hierarchy level 7."
+        data_type: "string"
+      - name: has_purchek
+        description: "Denormalized from dim_store. True if an active Purchek system is installed."
+        data_type: "bool"
+      - name: purchek_install_date
+        description: "Denormalized from dim_store. Go-live date of the Purchek system at this store, or 'Missing Date' if installed but date is unknown."
+        data_type: "string"
+      - name: has_containment
+        description: "Denormalized from dim_store. True if an active Containment system is installed."
+        data_type: "bool"
+      - name: containment_install_date
+        description: "Denormalized from dim_store. Go-live date of the Containment system at this store, or 'Missing Date' if installed but date is unknown."
+        data_type: "string"
+      - name: open_case_count
+        description: "Active cases linked to open alerts for this store."
+        data_type: "int64"
+      - name: has_open_case
+        description: "TRUE if the store has at least one open case."
+        data_type: "bool"
+      - name: issues
+        description: "JSON array of issue objects; empty array [] for healthy stores. Each issue has: issue_type, issue, location, next_steps, responsible, open_case, open_work_orders, pending_po"
+        data_type: "json"
+      - name: issue_count
+        description: "Number of issues in the array; 0 for healthy stores"
+        data_type: "int64"
+      - name: issue_types
+        description: "Helper string for Cube filtering: comma-delimited distinct issue_type values wrapped in commas (e.g. ',Network,Hardware,'). Single comma ',' for healthy stores with no issues."
+        data_type: "string"
+
